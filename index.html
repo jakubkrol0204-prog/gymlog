@@ -491,8 +491,8 @@ let toastT; function toast(text, act, label) { const t = $('toast'); t.innerHTML
 function paintHead() {
   const now = L.today(start, Date.now());
   document.body.dataset.b = v.tab === 'block' ? v.block : L.blockOf(v.tab === 'log' ? v.week : now.week);
-  if (v.tab === 'block') { $('head').innerHTML = `<h1>Block ${v.block} summary</h1><p>Weeks ${v.block * 4 - 3}–${v.block * 4}${L.blockOf(now.week) === v.block ? ', still running' : ''}</p><div class="row"><button class="link" data-act="tab" data-v="all">Back to all workouts</button></div>`; return; }
-  if (v.tab !== 'log') { $('head').innerHTML = `<h1>${v.tab === 'one' ? esc(v.name) : v.tab === 'best' ? 'Best lifts' : 'All workouts'}</h1>` + (v.tab === 'one' ? `<button class="link" data-act="tab" data-v="${v.from}">Back to ${v.from === 'best' ? 'best lifts' : v.from === 'log' ? 'the workout' : 'all workouts'}</button>` : v.tab === 'best' ? '<p>Heaviest weight for 1 to 12 reps</p>' : ''); return; }
+  if (v.tab === 'block') { $('head').innerHTML = `<h1>Block ${v.block} summary</h1><p>Weeks ${v.block * 4 - 3}–${v.block * 4}${L.blockOf(now.week) === v.block ? ', still running' : ''}</p><div class="row"><button class="link" data-act="up" data-v="all">Back to all workouts</button></div>`; return; }
+  if (v.tab !== 'log') { $('head').innerHTML = `<h1>${v.tab === 'one' ? esc(v.name) : v.tab === 'best' ? 'Best lifts' : 'All workouts'}</h1>` + (v.tab === 'one' ? `<button class="link" data-act="up" data-v="${v.from}">Back to ${v.from === 'best' ? 'best lifts' : v.from === 'log' ? 'the workout' : 'all workouts'}</button>` : v.tab === 'best' ? '<p>Heaviest weight for 1 to 12 reps</p>' : ''); return; }
   const s = L.status(P, logs, v.week, v.day), day = s.date || (s.old ? '' : L.planned(start, v.week, v.day)), isNow = now.week === v.week && now.day === v.day;
   $('head').innerHTML = `<div class="week"><button data-act="week" data-v="-1" aria-label="Week before" ${v.week < 2 ? 'disabled' : ''}>‹</button><strong>Block ${L.blockOf(v.week)} · Week ${v.week} of 16</strong><button data-act="week" data-v="1" aria-label="Next week" ${v.week > 15 ? 'disabled' : ''}>›</button></div>
   <h1>${esc(title(v.day))}</h1><p>${isNow ? 'Today, ' : ''}${SHORT[v.day]}${day ? ' ' + nice(day) : ''} · ${s.n} of ${s.of} ${drill() ? 'drills' : 'exercises'}${s.kg ? ` · ${s.reps} reps · ${L.kg(Math.round(s.kg))} kg` : ''}</p>
@@ -612,7 +612,55 @@ function paintOne() {
   const grid = Object.keys(b).length ? `<div class="reps">${Array.from({ length: 12 }, (_, i) => i + 1).map(r => { const up = L.above(raw, r); return `<div class="${b[r] == null ? 'none' : ''}"><small>${r} ${r === 1 ? 'rep' : 'reps'}</small><span class="num">${b[r] == null ? '–' : b[r] === 0 ? 'BW' : L.kg(b[r]) + ' kg'}</span>${up ? `<small>did ${L.kg(up.kg)} × ${up.r}</small>` : ''}</div>`; }).join('')}</div>` : '';
   $('main').innerHTML = `<div class="list">${grid}${grid ? '<h2>In this log</h2>' : ''}${h.length ? h.map(x => `<button class="w" data-act="workout" data-w="${x.week}" data-v="${x.day}"><b>${where(x)}</b><span class="d">${x.sets.length ? `${L.total(x.sets)} reps · ${L.kg(Math.round(L.volume(x.sets)))} kg` : ''}</span><span>${x.sets.length ? x.sets.map(s => esc(setText(s)) + (s.rpe != null && s.rpe !== '' ? `, RPE ${esc(s.rpe)}` : '') + (s.note ? ` (${esc(s.note)})` : '')).join('<br>') : esc(x.result) + (x.note ? ` (${esc(x.note)})` : '')}</span></button>`).join('') : '<p>You have no sets for this one yet.</p>'}</div>`;
 }
-function paint() { paintHead(); paintNotes(); $('t-log').setAttribute('aria-current', v.tab === 'log'); const bt = v.tab === 'best' || v.tab === 'one' && v.from === 'best'; $('t-all').setAttribute('aria-current', v.tab !== 'log' && !bt); $('t-best').setAttribute('aria-current', bt); if (!loaded) return; v.tab === 'log' ? paintDay() : v.tab === 'all' ? paintList() : v.tab === 'block' ? paintBlock() : v.tab === 'best' ? paintBest() : paintOne(); hot(); }
+function paint() { mark(); paintHead(); paintNotes(); $('t-log').setAttribute('aria-current', v.tab === 'log'); const bt = v.tab === 'best' || v.tab === 'one' && v.from === 'best'; $('t-all').setAttribute('aria-current', v.tab !== 'log' && !bt); $('t-best').setAttribute('aria-current', bt); if (!loaded) return; v.tab === 'log' ? paintDay() : v.tab === 'all' ? paintList() : v.tab === 'block' ? paintBlock() : v.tab === 'best' ? paintBest() : paintOne(); hot(); }
+// ---------- going back: every screen is one step in the phone's history, so a swipe right, the phone's own back swipe and Android's back button all do the same
+let here = null, at = 0, lastPop = 0; const trail = [];
+const spot = () => [v.tab, ...(v.tab === 'log' ? [v.week, v.day] : v.tab === 'one' ? [v.name] : v.tab === 'block' ? [v.block] : [])].join('|');
+const place = () => ({ k: spot(), tab: v.tab, week: v.week, day: v.day, active: v.active, name: v.name, from: v.from, block: v.block, back: v.back, q: v.q, q2: v.q2, y: 0, open: [] });
+const step = (how, n) => { trail[n] = here; try { history[how]({ ...here, n }, ''); } catch (e) {} };
+const seen = () => { here.y = scrollY; here.open = [...document.querySelectorAll('#main details')].map(d => d.open); };
+function mark() {          // runs before every new screen is drawn: remembers where you were on the old one
+  if (!loaded || here && here.k === spot()) return;
+  if (!here) { try { history.scrollRestoration = 'manual'; } catch (e) {} at = history.state?.n || 0; here = place(); return step('replaceState', at); }
+  const q = here; seen(); if (q.tab === 'all') q.q = v.q; if (q.tab === 'best') q.q2 = v.q2;
+  step('replaceState', at); here = place(); trail.length = ++at; step('pushState', at);
+}
+function shut() {          // closes the small box that is open (swap, description, editing a set, add exercise)
+  if (!loaded || v.tab !== 'log') return false;
+  if (v.add != null) { ACT.noadd(); return true; }
+  if (v.swap == null && v.desc == null && v.form?.edit == null) return false;
+  if (v.form?.edit != null) v.form = blank(v.active); v.swap = v.desc = null; drawForm(v.active); return true;
+}
+addEventListener('popstate', ev => {
+  const s = ev.state; lastPop = Date.now(); if (!loaded || !s || !s.k) return;
+  if (s.n < at && shut()) { step('pushState', at); return; }
+  const same = v.week === s.week && v.day === s.day && v.active === s.active;   // same card still open: keep what you typed
+  Object.assign(v, { tab: s.tab, week: s.week, day: s.day, name: s.name, from: s.from, block: s.block, back: s.back, q: s.q, q2: s.q2 });
+  if (s.tab === 'log' && !same) activate(s.active || 0);
+  at = s.n; here = place(); trail[at] = here; paint();
+  document.querySelectorAll('#main details').forEach((d, i) => { if (s.open[i] != null) d.open = s.open[i]; }); scrollTo(0, s.y || 0);
+});
+{ // swipe right anywhere on the screen
+  let t = null; const box = [document.querySelector('header'), document.querySelector('main')];
+  const slide = (x, soft) => box.forEach(e => { e.style.transition = soft ? 'transform .18s ease-out' : ''; e.style.transform = x ? `translateX(${x}px)` : ''; });
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  addEventListener('touchstart', ev => {
+    if (t && t.on) slide(0, true); t = null; const p = ev.touches[0];
+    if (ev.touches.length > 1 || !loaded || (window.visualViewport?.scale || 1) > 1.05 || ev.target.closest?.('nav,#toast') || ev.target === document.activeElement && ev.target.matches('input,textarea')) return;
+    t = { x: p.clientX, y: p.clientY, d: 0, at: Date.now(), edge: p.clientX <= 30, on: false };
+  }, { passive: true });
+  addEventListener('touchmove', ev => {
+    if (!t) return; const p = ev.touches[0], x = p.clientX - t.x, y = Math.abs(p.clientY - t.y);
+    if (!t.on) { if (y > 10 && y >= x / 1.5 || x < -10) return t = null; if (x < 12 || x < y * 1.5) return; t.on = true; }
+    t.d = Math.max(0, x); if (t.edge) return;     // from the very edge the phone does its own back swipe: don't get in its way
+    if (ev.cancelable) ev.preventDefault(); if (!calm.matches && at > 0) slide(t.d);
+  }, { passive: false });
+  const stop = go => { const g = t; t = null; if (!g || !g.on) return;
+    if (!(go && (g.d > 80 || g.d > 40 && g.d / (Date.now() - g.at) > .5))) return slide(0, true);
+    slide(0); if (!g.edge) return goBack(); setTimeout(() => { if (lastPop < g.at) goBack(); }, 450); };
+  const goBack = () => { if (!shut() && at > 0) history.back(); };
+  addEventListener('touchend', () => stop(true), { passive: true }); addEventListener('touchcancel', () => stop(false), { passive: true });
+}
 function paintAll() {      // data changed: never touches a field someone is typing in
   if (!loaded) return paintNotes(); paintHead(); paintNotes();
   if (v.tab === 'one') return paintOne();
@@ -621,7 +669,7 @@ function paintAll() {      // data changed: never touches a field someone is typ
   if (v.tab === 'all') { const y = [...document.querySelectorAll('details')].map(d => d.open); $('ql').innerHTML = allList(); document.querySelectorAll('details').forEach((d, i) => d.open = !!y[i]); return; }
   plan().forEach((e, i) => { const a = $('a' + (i + 1)); if (a) a.innerHTML = cardTop(i + 1); const x = logs[ids(i + 1)], s = $('st' + (i + 1)); if (s && x) { const [c, t] = state(x); s.className = c; s.textContent = t; } });
 }
-const drawForm = i => { const a = $('a' + i); if (a) { a.innerHTML = cardTop(i); $('f' + i).innerHTML = cardForm(i); } hot(); };
+const drawForm = i => { if (here && here.k === spot()) here.active = v.active; const a = $('a' + i); if (a) { a.innerHTML = cardTop(i); $('f' + i).innerHTML = cardForm(i); } hot(); };
 
 // ---------- actions
 const blank = i => { const x = logs[ids(i)]; if (drill()) return { r: x ? x.result || '' : '', n: x ? x.note || '' : '' }; const s = x && x.sets[x.sets.length - 1], g = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = L.last(P, logs, v.week, +v.day, i, x && x.swap || plan()[i - 1].n); const w = s && s.w != null ? s.w : g ? g.kg : la && L.top(la.sets) ? L.top(la.sets) : ''; return { w: String(w), r: '', p: '', n: '', edit: null }; };
@@ -665,7 +713,8 @@ const ACT = {
   tab: b => { v.tab = b.v; v.back = ''; if (b.v === 'log' && !v.active) activate(first()); paint(); scrollTo(0, 0); },
   week: b => goDay(v.week + +b.v, v.day, true), day: b => goDay(v.week, b.v, true),
   today: () => { v.back = ''; const n = L.today(start, Date.now()); goDay(n.week, n.day, true); },
-  back: () => { v.back = ''; v.tab = 'all'; paint(); },
+  back: () => { if (trail[at - 1]?.tab === 'all') return history.back(); v.back = ''; v.tab = 'all'; paint(); },
+  up: b => trail[at - 1]?.tab === b.v ? history.back() : ACT.tab(b),
   thisweek: async () => { const s = L.startFor(v.week, Date.now()); try { await db.doc('settings/app').set({ start: s }); start = s; toast(`Week ${v.week} is now your current week`); } catch (e) { toast("Couldn't save that. Try again."); } paint(); },
   open: b => { const i = +b.v, was = v.active; activate(was === i ? 0 : i); if (was) drawForm(was); drawForm(i); },
   edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n]; v.active = i; v.swap = null; v.desc = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); if (was && was !== i) drawForm(was); drawForm(i); },
