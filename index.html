@@ -469,7 +469,7 @@ const ids = e => L.id(v.week, v.day, e), plan = () => L.plan(P, v.week, v.day, l
 const clone = x => JSON.parse(JSON.stringify(x));
 
 // ---------- saving: phone first, then the log, then the sheet
-const busy = {}; let rirOn = !!store.get('rirok'), tgtOn = !!store.get('tgtok'), sheetBusy = false, retry = 0, retryT = 0;
+const busy = {}; let rirOn = !!store.get('rirok'), tgtOn = !!store.get('tgtok'), tgtAsked = false, sheetBusy = false, retry = 0, retryT = 0;
 const keep = () => store.set('pending', pend);
 function save(doc) { doc.updated = Date.now(); logs[key(doc)] = doc; pend[key(doc)] = clone(doc); keep(); paintAll(); push(key(doc)); }
 const key = x => L.id(x.week, x.day, x.ex);
@@ -481,9 +481,10 @@ async function push(k) {
   busy[k] = false; paintAll(); sendSheet();
 }
 function again() { clearTimeout(retryT); retryT = setTimeout(flush, Math.min(60000, 4000 * 2 ** retry++)); }
-function flush() { Object.keys(pend).forEach(push); sendSheet(); }
+function flush() { tgtAsked = false; Object.keys(pend).forEach(push); sendSheet(); }
 const strength = x => x.day !== 'T' && x.day !== 'S';
-const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn, tgtOn) && !asks[key(x)]);
+const held = x => !tgtOn && L.dirty(x, rirOn, true) && !L.dirty(x, rirOn, false);   // changed sets and reps, but the sheet's script was too old last time: ask again once per opening
+const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn, tgtOn || !tgtAsked) && !asks[key(x)]);
 const payload = r => { if (r && r.payload !== undefined) return r.payload; const t = r && r.content && r.content[0] && r.content[0].text; try { return JSON.parse(t); } catch (e) { return t; } };
 const call = async (tool, input) => payload(await mcp.callTool('Google Sheets', tool, input, { cache: false }));
 const SAY = { needs_reauth: 'Google Sheets needs a new connect code.', server_not_connected: "Google Sheets isn't connected.", selection_required: 'Google Sheets is not connected.', not_in_manifest: 'Google Sheets is not allowed for this page yet.', approval_required: 'Google Sheets is waiting for your OK.', consent_required: 'Google Sheets is not allowed for this page yet.', blocked_by_policy: 'Google Sheets is not available for this page.', none: "This app can't reach Google Sheets from here." };
@@ -496,6 +497,7 @@ async function sendSheet(force) {
     const k = key(x), snap = clone(x);
     try {
       const e0 = P.weeks[x.week - 1][x.day - 1].ex[x.ex - 1], r = await L.sync(call, snap, e0.n, force === k, e0);
+      if (!r.tgt) tgtAsked = true;
       if (r.tgt !== tgtOn) { tgtOn = r.tgt; store.set('tgtok', tgtOn); }
       if (r.rir !== rirOn) { rirOn = r.rir; store.set('rirok', rirOn); }
       if (r.state === 'ok') { delete asks[k]; const cur = logs[k]; if (cur) { cur.synced = r.synced; if (r.tgtS || cur.tgtS) cur.tgtS = r.tgtS; cur.updated = Math.max(Date.now(), cur.updated + 1); pend[k] = clone(cur); keep(); push(k); } }
@@ -523,6 +525,7 @@ const state = x => {
   if (asks[k]) return ['wait', 'Not in sheet yet'];
   if (x.kept) return ['', 'In app, sheet left as it was'];
   if (L.dirty(x, rirOn, tgtOn)) return ['wait', 'Waiting for the sheet'];
+  if (held(x)) return ['wait', 'Sets and reps not in sheet yet'];
   return x.sets.length ? ['ok', x.sets.length > 12 ? 'In sheet (first 12 sets)' : 'In sheet'] : ['', ''];
 };
 
@@ -788,7 +791,7 @@ document.addEventListener('input', ev => {
   hot();
 });
 const setSwap = (i, n) => { const x = docFor(i); x.swap = L.key(n) === L.key(x.name) ? '' : n; x.kept = false; delete asks[key(x)]; v.swap = null; save(x); v.form = blank(i); drawForm(i); };
-const setTgt = (i, t) => { const x = docFor(i); x.tgt = t; x.kept = false; delete asks[key(x)]; v.tgt = null; save(x); drawForm(i); toast(t ? `This day: ${L.aim(plan()[i - 1])}` : 'The plan is back'); };
+const setTgt = (i, t) => { const x = docFor(i); x.tgt = t; x.kept = false; tgtAsked = false; delete asks[key(x)]; v.tgt = null; save(x); drawForm(i); toast(t ? `This day: ${L.aim(plan()[i - 1])}` : 'The plan is back'); };
 const setDesc = (i, t) => { const x = docFor(i), p = plan()[i - 1].p || ''; x.desc = t === p.trim() ? '' : t; v.desc = v.tgt = null; save(x); drawForm(i); toast(x.desc ? 'Description saved' : p ? 'Program text is back' : 'Description removed'); };
 // Thursday and Sunday: change, add, remove, copy. Every one of them can be undone.
 const undoFor = docs => { const old = docs.map(x => logs[key(x)] ? clone(logs[key(x)]) : { ...L.fresh(P, x.week, x.day, x.ex), ...(x.added ? { added: true, hidden: true, name: x.name } : {}) }); return () => { v.add = v.swap = v.desc = v.tgt = null; activate(0); saveMany(old); }; };
