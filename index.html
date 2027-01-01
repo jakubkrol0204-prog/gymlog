@@ -177,18 +177,21 @@ details{border-top:1px solid var(--line)}summary{min-height:48px;display:flex;al
 .dot{width:12px;height:12px;border-radius:50%;background:var(--y);margin-right:10px;flex:none}
 summary::after{content:"+";margin-left:auto;font-size:22px}details[open] summary::after{content:"–"}
 nav{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
-nav div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:680px;margin:auto}
-nav button{min-height:56px;font-weight:600;color:var(--soft)}
+nav div{display:grid;grid-template-columns:.9fr 1.25fr .95fr .7fr;max-width:680px;margin:auto}
+nav button{white-space:nowrap;min-height:56px;font-weight:600;color:var(--soft)}
 nav button[aria-current=true]{color:var(--ink);box-shadow:inset 0 4px var(--y)}
 #toast{position:fixed;z-index:9;inset:calc(env(safe-area-inset-top) + 8px) 16px auto;max-width:500px;margin:auto;background:#111;color:#fff;border-radius:10px;padding:4px 16px;display:flex;justify-content:space-between;align-items:center;border:1px solid #444}
 #toast[hidden]{display:none}#toast button{font-weight:600;color:var(--y)}
 .sup{border-left:5px solid var(--y);padding-left:12px}.sup .both{display:inline-block;background:var(--y);color:#111;font-size:14px;font-weight:600;border-radius:4px;padding:1px 8px;margin:14px 0 8px}.sup .with{border-top:1px dashed var(--line);margin-top:12px;padding-top:12px}
 .evy{display:flex;align-items:center;gap:10px;min-height:44px;font-weight:600}.evy input{width:24px;height:24px;accent-color:var(--y);flex:none}
+.goal{border-top:1px solid var(--line);padding:16px 0 6px}.goal:first-of-type{border-top:0}.goal .gh{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.goal h2{margin:0;font-size:25px;min-width:0;flex:1}.goal .gh .num{font-size:30px;white-space:nowrap;flex:none}
+.bar{height:22px;border-radius:6px;background:var(--field);border:1px solid var(--line);overflow:hidden;margin:8px 0 6px}.bar i{display:block;height:100%;background:var(--y)}.bar.sm{height:8px;border-radius:4px;margin:12px 0 6px}.bar.sm i{background:var(--ink)}
+.goal .ln{display:flex;justify-content:space-between;gap:12px;margin:0;font-size:16px}.goal .ln span:last-child{white-space:nowrap}.goal .ln.e{font-size:15px;color:var(--soft)}
 </style></head><body>
 <header><div class="wrap" id="head"></div></header>
 <main class="wrap"><div id="notes" role="status"></div><div id="main"><p>Loading your log…</p></div></main>
 <div id="toast" role="status" hidden></div>
-<nav><div><button id="t-log" data-act="tab" data-v="log">Workout</button><button id="t-all" data-act="tab" data-v="all">All workouts</button><button id="t-best" data-act="tab" data-v="best">Best lifts</button></div></nav>
+<nav><div><button id="t-log" data-act="tab" data-v="log">Workout</button><button id="t-all" data-act="tab" data-v="all">All workouts</button><button id="t-best" data-act="tab" data-v="best">Best lifts</button><button id="t-goals" data-act="tab" data-v="goals">Goals</button></div></nav>
 <script type="application/json" id="program">{}</script>
 <script>// Pure rules: numbers, targets, progression, sheet cells. No page code here, so the tests can run it.
 const Logic = (() => {
@@ -300,6 +303,23 @@ const Logic = (() => {
   };
   // what a new set has to beat: the heaviest weight for that many reps or more; null = nothing to compare with
   const toBeat = (bank, logs, name, r) => { const b = exact(bank, logs, name), v = Object.keys(b).filter(q => +q >= r).map(q => b[q]); return r >= 1 && r <= 12 && v.length ? Math.max(...v) : null; };
+  // ---- goals: { n: exercise, r: reps, kg }. Best = the heaviest set of that many reps or more, ever. Estimate = from the last 6 weeks of this log.
+  const RECENT = 6;
+  const reached = (bank, logs, name, r) => {
+    const b = exact(bank, logs, name), a = alias(bank, name), v = Object.keys(b).filter(q => +q >= r).map(q => ({ w: b[q], r: +q }));
+    for (const d of Object.values(logs)) if (!d.hidden && a.includes(key(d.swap || d.name))) for (const s of d.sets) if (s.w != null && s.r >= r && s.r > 12) v.push({ w: s.w, r: s.r });
+    return v.reduce((m, z) => !m || z.w > m.w || z.w === m.w && z.r > m.r ? z : m, null);
+  };
+  const goal = (bank, logs, g, bw, week) => {
+    const best = reached(bank, logs, g.n, g.r), x = lift(bank, g.n), h = hung(g.n) || !!x && hung(x.n), pct = w => g.kg > 0 ? Math.max(0, Math.min(100, Math.floor(w / g.kg * 100 + 1e-9))) : w >= g.kg ? 100 : 0;
+    const now = Object.fromEntries(Object.entries(logs).filter(([, d]) => d.week <= week && d.week > week - RECENT)), bare = bank.map(z => ({ ...z, b: {} }));
+    const fresh = max1(bare, now, g.n, bw), m = fresh || max1(bank, logs, g.n, bw); let est = null, ask = false;
+    if (m && m.ask) ask = g.r <= 12; else if (m && g.r <= 12) { const t = m.kg + (h ? bw : 0), w = (g.r === 1 ? t : t / (1 + g.r / 30)) - (h ? bw : 0); est = { kg: Math.round(w * 2) / 2, w: m.w, r: m.r, old: !fresh }; est.pct = pct(est.kg); }
+    return { best, done: !!best && best.w >= g.kg, pct: best ? pct(best.w) : 0, left: best ? Math.max(0, g.kg - best.w) : null, est, ask, added: h };
+  };
+  // two copies of the goals: for each goal the later change counts, so none gets lost
+  const joinGoals = (a, b) => { const o = { ...(a || {}) }; for (const k in b || {}) if (!o[k] || (b[k].u || 0) > (o[k].u || 0)) o[k] = b[k]; return o; };
+  const sameGoals = (a, b) => { const f = o => Object.keys(o || {}).sort().map(k => k + ':' + (o[k].u || 0)).join(); return f(a) === f(b); };
   const blockOf = w => Math.floor((w - 1) / 4) + 1;
   // Same table as the sheet's "Block N Summary": estimated max per week, block best, total kg. Swapped days are left out, as in the sheet.
   const summary = (prog, logs, b) => {
@@ -447,7 +467,7 @@ const Logic = (() => {
     return { of: ex.length, n: done.length, state: !done.length ? 'none' : done.length < ex.length ? 'half' : 'done', reps: total(sets), kg: volume(sets),
       names: done.map(([e, x]) => x.swap || e.sh || e.n), date: done.map(([, x]) => x.date).filter(Boolean).sort()[0] || '', old: done.some(([, x]) => x.imported) };
   };
-  return { PART, part, split, groups, merge, eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
+  return { goal, reached, joinGoals, sameGoals, PART, part, split, groups, merge, eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;
 </script>
@@ -516,7 +536,7 @@ const store = { get: k => { try { return JSON.parse(localStorage.getItem('gymlog
 const SHORT = { 1: 'Mon', 2: 'Tue', 3: 'Wed', T: 'Thu', 4: 'Fri', 5: 'Sat', S: 'Sun' };
 let bank = [], start = '2026-12-21', logs = {}, pend = store.get('pending') || {}, loaded = false, late = false, dbErr = '', db, mcp, ready = false;
 let sheet = store.get('sheetok') ? 'ok' : 'new', sheetMsg = '', asks = {}, opened = L.ymd(Date.now());
-let v = { tab: 'log', week: 1, day: '1', active: 0, name: '', from: 'all', q2: '', q: '', back: '', form: null, swap: null, moved: false };
+let v = { goal: store.get('goaldraft'), tab: 'log', week: 1, day: '1', active: 0, name: '', from: 'all', q2: '', q: '', back: '', form: null, swap: null, moved: false };
 const SHORTS = new Map(P.weeks.flat().flatMap(d => d.ex).map(e => [e, L.split(e)]).filter(([, z]) => z).map(([e, z]) => [L.key(e.n), z.sh])), nm = n => SHORTS.get(L.key(n)) || n;   // a "lift + jump" name is shown as the lift
 const nice = s => s ? L.parse(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
 const title = d => d === 'T' ? 'Conditioning day' : d === 'S' ? 'Athletic day' : P.weeks[0][d - 1].t.replace(/^Day \d • /, '').replace(/ \(.*/, '');
@@ -524,6 +544,16 @@ const ids = e => L.id(v.week, v.day, e), plan = () => L.plan(P, v.week, v.day, l
 const clone = x => JSON.parse(JSON.stringify(x));
 
 // ---------- saving: phone first, then the log, then the sheet
+// goals live in the settings record of the log, so they are in the sheet's App Log too. Phone first, like the sets.
+let goals = store.get('goals') || {}, goalWait = !!store.get('goalwait'), goalBusy = false;
+const live = () => Object.entries(goals).filter(([, g]) => !g.del).map(([id, g]) => ({ ...g, id })), settingsDoc = x => ({ start, goals: clone(goals), updated: Date.now(), ...x });
+function setGoal(id, g) { goals[id] = { ...g, u: Math.max(Date.now(), ((goals[id] || {}).u || 0) + 1) }; goalWait = true; full = !store.set('goals', goals) || !store.set('goalwait', true) || full; sendGoals(); }
+function takeGoals(x) { const o = L.joinGoals(goals, x && x.goals); if (!L.sameGoals(o, goals)) { goals = o; store.set('goals', goals); } if (!L.sameGoals(o, x && x.goals)) { goalWait = true; store.set('goalwait', true); if (loaded) setTimeout(sendGoals, 0); } }
+async function sendGoals() {
+  if (!goalWait || goalBusy || !db || !loaded) return; goalBusy = true;
+  try { while (goalWait) { if (db.fresh) await db.fresh(); const s = clone(goals); await db.doc('settings/app').set(settingsDoc()); if (L.sameGoals(s, goals)) { goalWait = false; store.set('goalwait', false); } } } catch (e) { again(); }
+  goalBusy = false; if (v.tab === 'goals') paintAll();
+}
 const busy = {}; let rirOn = !!store.get('rirok'), tgtOn = !!store.get('tgtok'), tgtAsked = false, sheetBusy = false, retry = 0, retryT = 0;
 let full = false; const keep = () => { full = !store.set('pending', pend); };
 // What you typed but did not save yet. Kept on the phone for every exercise until you save or cancel.
@@ -543,7 +573,7 @@ async function push(k) {
   busy[k] = false; paintAll(); sendSheet();
 }
 function again() { clearTimeout(retryT); retryT = setTimeout(flush, Math.min(60000, 4000 * 2 ** retry++)); }
-function flush() { tgtAsked = false; Object.keys(pend).forEach(push); sendSheet(); }
+function flush() { tgtAsked = false; Object.keys(pend).forEach(push); sendSheet(); sendGoals(); }
 const strength = x => x.day !== 'T' && x.day !== 'S' && !L.part(x);   // has a place in the week's block of the sheet
 const held = x => !tgtOn && L.dirty(x, rirOn, true) && !L.dirty(x, rirOn, false);   // changed sets and reps, but the sheet's script was too old last time: ask again once per opening
 const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn, tgtOn || !tgtAsked) && !asks[key(x)]);
@@ -597,7 +627,7 @@ function paintHead() {
   const now = L.today(start, Date.now());
   document.body.dataset.b = v.tab === 'block' ? v.block : L.blockOf(v.tab === 'log' ? v.week : now.week);
   if (v.tab === 'block') { $('head').innerHTML = `<h1>Block ${v.block} summary</h1><p>Weeks ${v.block * 4 - 3}–${v.block * 4}${L.blockOf(now.week) === v.block ? ', still running' : ''}</p><div class="row"><button class="link" data-act="up" data-v="all">Back to all workouts</button></div>`; return; }
-  if (v.tab !== 'log') { $('head').innerHTML = `<h1>${v.tab === 'one' ? esc(nm(v.name)) : v.tab === 'best' ? 'Best lifts' : 'All workouts'}</h1>` + (v.tab === 'one' ? `<button class="link" data-act="up" data-v="${v.from}">Back to ${v.from === 'best' ? 'best lifts' : v.from === 'log' ? 'the workout' : 'all workouts'}</button>` : v.tab === 'best' ? '<p>Heaviest weight for 1 to 12 reps</p>' : ''); return; }
+  if (v.tab !== 'log') { $('head').innerHTML = `<h1>${v.tab === 'one' ? esc(nm(v.name)) : v.tab === 'best' ? 'Best lifts' : v.tab === 'goals' ? 'Goals' : 'All workouts'}</h1>` + (v.tab === 'one' ? `<button class="link" data-act="up" data-v="${v.from}">Back to ${v.from === 'best' ? 'best lifts' : v.from === 'goals' ? 'goals' : v.from === 'log' ? 'the workout' : 'all workouts'}</button>` : v.tab === 'best' ? '<p>Heaviest weight for 1 to 12 reps</p>' : ''); return; }
   const s = L.status(P, logs, v.week, v.day), day = s.date || (s.old ? '' : L.planned(start, v.week, v.day)), isNow = now.week === v.week && now.day === v.day;
   $('head').innerHTML = `<div class="week"><button data-act="week" data-v="-1" aria-label="Week before" ${v.week < 2 ? 'disabled' : ''}>‹</button><strong>Block ${L.blockOf(v.week)} · Week ${v.week} of 16</strong><button data-act="week" data-v="1" aria-label="Next week" ${v.week > 15 ? 'disabled' : ''}>›</button></div>
   <h1>${esc(title(v.day))}</h1><p>${isNow ? 'Today, ' : ''}${SHORT[v.day]}${day ? ' ' + nice(day) : ''} · ${s.n} of ${s.of} ${drill() ? 'drills' : 'exercises'}${s.kg ? ` · ${s.reps} reps · ${L.kg(Math.round(s.kg))} kg` : ''}</p>
@@ -758,6 +788,37 @@ function bestList() {
   for (const g of new Set(bank.map(x => x.g))) add(esc(g), bank.filter(x => x.g === g).map(x => [x.n, x.a]));
   return (bank.length ? '' : '<p>Your older lifts are not on this phone yet. Open the app once with signal.</p>') + (out.join('') || '<p>No lift with that name.</p>');
 }
+const plus = (m, w) => w === 0 && m.added ? 'bodyweight' : (m.added ? '+' : '') + L.kg(w) + ' kg', bwNow = () => store.get('bw') || 0, goalOf = g => L.goal(bank, logs, g, bwNow(), L.today(start, Date.now()).week);
+function goalCard(g) {
+  const m = goalOf(g), say = z => `${plus(m, z.w)} × ${z.r}`;
+  const est = m.ask ? '<p class="ln e"><span>Type your bodyweight in “Best lifts and history” to see the estimate.</span></p>' : m.est ? `<div class="bar sm" role="img" aria-label="Estimate: ${m.est.pct}% of the goal"><i style="width:${m.est.pct}%"></i></div><p class="ln e"><span>Estimated now: <b>${plus(m, m.est.kg)} × ${g.r}</b>${m.est.r === g.r && !m.est.old ? '' : `<br>from ${say(m.est)}${m.est.old ? ', an older lift' : ''}`}</span><span>${m.est.pct}%</span></p>` : '';
+  return `<section class="goal"><div class="gh"><h2>${esc(nm(g.n))}</h2><span class="num">${plus(m, g.kg)} × ${g.r}</span></div>
+  <div class="bar" role="img" aria-label="${m.pct}% of the goal"><i style="width:${m.pct}%"></i></div>
+  <p class="ln"><span>${m.best ? `Best: <b>${say(m.best)}</b>` : `No set of ${g.r} ${g.r === 1 ? 'rep' : 'reps'} yet`}</span><span>${m.done ? '<span class="pr">Goal reached</span>' : m.best ? `<b>${m.pct}%</b> · ${L.kg(m.left)} kg to go` : ''}</span></p>${est}
+  <div class="row"><button class="link" data-act="editgoal" data-v="${g.id}">Change goal</button><button class="link" data-act="one" data-v="${esc(g.n)}">Best lifts and history</button></div></section>`;
+}
+function goalList() {                   // closest first, reached ones at the end
+  const a = live().map(g => [g, goalOf(g)]).sort(([a, m], [b, n]) => m.done - n.done || n.pct - m.pct || a.t - b.t);
+  return (a.map(([g]) => goalCard(g)).join('') || (v.goal ? '' : '<p>No goals yet. Add your first one: an exercise, the reps and the weight you want.</p>')) + (goalWait ? '<p class="p">Saved on this phone. It goes to your sheet when there is signal.</p>' : '');
+}
+const goalNames = () => { const m = new Map(), add = n => { if (n && n !== '—' && !m.has(L.key(n))) m.set(L.key(n), n); }; names().forEach(([n]) => add(n)); bank.forEach(x => add(x.n)); P.base.forEach(([, l]) => l.forEach(add)); return [...m.values()]; };
+const exactName = t => goalNames().find(n => L.key(n) === L.key(t) || L.key(nm(n)) === L.key(t)) || t.trim();
+function goalOptions() {
+  const q = L.key(v.goal.n); if (!q) return ''; const all = goalNames(); if (all.some(n => L.key(nm(n)) === q)) return '';
+  return all.filter(n => L.key(nm(n)).includes(q)).slice(0, 12).map(n => `<li><button type="button" data-act="goalpick" data-n="${esc(nm(n))}">${esc(nm(n))}</button></li>`).join('');
+}
+function goalHint() {
+  const r = L.num(v.goal.r), n = v.goal.n.trim(); if (!n || !(r >= 1) || r % 1) return ''; const m = goalOf({ n: exactName(n), r, kg: 0 });
+  return [m.best ? `Best now: ${plus(m, m.best.w)} × ${m.best.r}` : '', m.est ? `Estimated now: ${plus(m, m.est.kg)} × ${r}` : ''].filter(Boolean).join('. ');
+}
+function goalForm() {
+  const g = v.goal; if (!g) return '<button class="sumgo" data-act="addgoal"><span>Add a goal</span><span>+</span></button>'; const f = (id, lab, val, mode) => `<label for="${id}">${lab}<input class="in" id="${id}" inputmode="${mode}" autocomplete="off" value="${esc(val)}"></label>`;
+  return `<form id="gform" class="pick"><label for="gn">Exercise<input class="in" id="gn" autocomplete="off" placeholder="Search or type any exercise" value="${esc(g.n)}"></label><ul id="gnl">${goalOptions()}</ul><div class="two">${f('gr', 'Reps', g.r, 'numeric')}${f('gk', 'Goal, kg', g.kg, 'decimal')}</div><p class="p" id="ghint">${esc(goalHint())}</p><p class="err" id="gerr" hidden></p><button class="go">${g.id ? 'Save change' : 'Save goal'}</button><div class="row">${g.id ? '<button type="button" class="link" data-act="delgoal">Delete goal</button>' : ''}<button type="button" class="link" data-act="nogoal">Cancel</button></div></form>`;
+}
+function paintGoals() { $('main').innerHTML = `<div class="list"><div id="gf">${goalForm()}</div><div id="gl">${goalList()}</div></div>`; }
+const keepGoal = g => { v.goal = g; store.set('goaldraft', g); };
+// did this set reach a goal that was not reached before?
+const goalHit = (x, s, n) => { const a = L.alias(bank, x.swap || x.name), rest = { ...logs, [key(x)]: { ...x, sets: x.sets.filter((_, j) => j !== n) } }; const g = s.w == null ? null : live().find(g => L.alias(bank, g.n).some(z => a.includes(z)) && s.r >= g.r && s.w >= g.kg && !((L.reached(bank, rest, g.n, g.r) || { w: -1 }).w >= g.kg)); return g ? `Goal reached: ${nm(g.n)} ${L.kg(g.kg)} kg × ${g.r}!` : ''; };
 function paintBest() { $('main').innerHTML = `<div class="list"><label for="q2" style="margin-top:16px">Find a lift<input class="in" id="q2" type="search" autocomplete="off" value="${esc(v.q2)}" placeholder="Bench, box squat…"></label><div id="bl">${bestList()}</div></div>`; }
 function trendBox() {                   // one line: estimated 1RM, week by week. The same numbers are in the list under it.
   const d = L.trend(bank, logs, v.name, store.get('bw')); if (!d.length) return '';
@@ -771,9 +832,9 @@ function trendBox() {                   // one line: estimated 1RM, week by week
 function paintOne() {
   const h = L.alias(bank, v.name).flatMap(n => L.history(logs, n)).sort((a, b) => L.order(b) - L.order(a) || a.ex - b.ex), b = L.best(bank, logs, v.name), raw = L.exact(bank, logs, v.name);
   const grid = Object.keys(b).length ? `<div class="reps">${Array.from({ length: 12 }, (_, i) => i + 1).map(r => { const up = L.above(raw, r); return `<div class="${b[r] == null ? 'none' : ''}"><small>${r} ${r === 1 ? 'rep' : 'reps'}</small><span class="num">${b[r] == null ? '–' : b[r] === 0 ? 'BW' : L.kg(b[r]) + ' kg'}</span>${up ? `<small>did ${L.kg(up.kg)} × ${up.r}</small>` : ''}</div>`; }).join('')}</div>` : '';
-  $('main').innerHTML = `<div class="list"><div id="est">${estBox()}</div>${bwBox()}<div id="tr">${trendBox()}</div>${grid}${grid ? '<h2>In this log</h2>' : ''}${h.length ? h.map(x => `<button class="w" data-act="workout" data-w="${x.week}" data-v="${x.day}"><b>${where(x)}</b><span class="d">${x.sets.length ? `${L.total(x.sets)} reps · ${L.kg(Math.round(L.volume(x.sets)))} kg` : ''}</span><span>${x.sets.length ? x.sets.map((s, n) => esc(setText(s)) + (s.rpe != null && s.rpe !== '' ? `, RPE ${esc(s.rpe)}` : '') + (rirOf(x, n) != null && rirOf(x, n) !== '' ? `, RIR ${esc(rirOf(x, n))}` : '') + (stamps(x.sets, n).length ? `, ${stamps(x.sets, n).join(', ')}` : '') + (s.note ? ` (${esc(s.note)})` : '') + (s.pr ? ' <span class="pr">New best</span>' : '')).join('<br>') : esc(x.result) + (x.note ? ` (${esc(x.note)})` : '')}</span></button>`).join('') : '<p>You have no sets for this one yet.</p>'}</div>`;
+  $('main').innerHTML = `<div class="list"><div id="est">${estBox()}</div>${bwBox()}<button class="link" data-act="goalfor" data-v="${esc(v.name)}">Set a goal</button><div id="tr">${trendBox()}</div>${grid}${grid ? '<h2>In this log</h2>' : ''}${h.length ? h.map(x => `<button class="w" data-act="workout" data-w="${x.week}" data-v="${x.day}"><b>${where(x)}</b><span class="d">${x.sets.length ? `${L.total(x.sets)} reps · ${L.kg(Math.round(L.volume(x.sets)))} kg` : ''}</span><span>${x.sets.length ? x.sets.map((s, n) => esc(setText(s)) + (s.rpe != null && s.rpe !== '' ? `, RPE ${esc(s.rpe)}` : '') + (rirOf(x, n) != null && rirOf(x, n) !== '' ? `, RIR ${esc(rirOf(x, n))}` : '') + (stamps(x.sets, n).length ? `, ${stamps(x.sets, n).join(', ')}` : '') + (s.note ? ` (${esc(s.note)})` : '') + (s.pr ? ' <span class="pr">New best</span>' : '')).join('<br>') : esc(x.result) + (x.note ? ` (${esc(x.note)})` : '')}</span></button>`).join('') : '<p>You have no sets for this one yet.</p>'}</div>`;
 }
-function paint() { mark(); paintHead(); paintNotes(); $('t-log').setAttribute('aria-current', v.tab === 'log'); const bt = v.tab === 'best' || v.tab === 'one' && v.from === 'best'; $('t-all').setAttribute('aria-current', v.tab !== 'log' && !bt); $('t-best').setAttribute('aria-current', bt); if (!loaded) return; v.tab === 'log' ? paintDay() : v.tab === 'all' ? paintList() : v.tab === 'block' ? paintBlock() : v.tab === 'best' ? paintBest() : paintOne(); hot(); }
+function paint() { mark(); paintHead(); paintNotes(); $('t-log').setAttribute('aria-current', v.tab === 'log'); const bt = v.tab === 'best' || v.tab === 'one' && v.from === 'best'; const gt = v.tab === 'goals' || v.tab === 'one' && v.from === 'goals'; $('t-goals').setAttribute('aria-current', gt); $('t-all').setAttribute('aria-current', v.tab !== 'log' && !bt && !gt); $('t-best').setAttribute('aria-current', bt); if (!loaded) return; v.tab === 'log' ? paintDay() : v.tab === 'all' ? paintList() : v.tab === 'block' ? paintBlock() : v.tab === 'best' ? paintBest() : v.tab === 'goals' ? paintGoals() : paintOne(); hot(); }
 // ---------- going back: every screen is one step in the phone's history, so a swipe right, the phone's own back swipe and Android's back button all do the same
 let here = null, at = 0, lastPop = 0; const trail = [];
 const spot = () => [v.tab, ...(v.tab === 'log' ? [v.week, v.day] : v.tab === 'one' ? [v.name] : v.tab === 'block' ? [v.block] : [])].join('|');
@@ -787,6 +848,7 @@ function mark() {          // runs before every new screen is drawn: remembers w
   step('replaceState', at); here = place(); trail.length = ++at; step('pushState', at);
 }
 function shut() {          // closes the small box that is open (swap, description, editing a set, add exercise)
+  if (loaded && v.tab === 'goals' && v.goal) { ACT.nogoal(); return true; }
   if (!loaded || v.tab !== 'log') return false;
   if (v.add != null) { ACT.noadd(); return true; }
   if (v.swap == null && v.desc == null && v.tgt == null && v.form?.edit == null) return false;
@@ -826,6 +888,7 @@ function paintAll() {      // data changed: never touches a field someone is typ
   if (!loaded) return paintNotes(); paintHead(); paintNotes();
   if (v.tab === 'one') return paintOne();
   if (v.tab === 'block') return paintBlock();
+  if (v.tab === 'goals') { $('gl').innerHTML = goalList(); return; }
   if (v.tab === 'best') { $('bl').innerHTML = bestList(); return; }
   if (v.tab === 'all') { const y = [...document.querySelectorAll('details')].map(d => d.open); $('ql').innerHTML = allList(); document.querySelectorAll('details').forEach((d, i) => d.open = !!y[i]); return; }
   plan().forEach((e, i) => { const a = $('a' + (i + 1)); if (a) a.innerHTML = cardTop(i + 1); const x = logs[ids(i + 1)], s = $('st' + (i + 1)); if (s && x) { const [c, t] = state(x); s.className = c; s.textContent = t; } });
@@ -857,7 +920,7 @@ function putSet(i, x, s, n) {           // n: the set being changed, none for a 
   if (old) s.u = Date.now(); else while (x.sets.some(z => z.t === s.t) || (x.gone || []).includes(s.t)) s.t++;
   if (at != null) s.at = at; if (b !== null) s.pr = true;
   if (n != null) x.sets[n] = s; else { if (x.imported && !x.sets.length) x.imported = false; x.sets.push(s); if (x.sets.length === 1) x.date = ''; stamp(x); }
-  x.kept = false; delete asks[k]; save(x); return b === null ? '' : `New best × ${s.r}: ${L.kg(s.w)} kg (before: ${b ? L.kg(b) + ' kg' : 'bodyweight'})`;
+  const hitGoal = goalHit(x, s, x.sets.indexOf(s)); x.kept = false; delete asks[k]; save(x); return hitGoal || (b === null ? '' : `New best × ${s.r}: ${L.kg(s.w)} kg (before: ${b ? L.kg(b) + ' kg' : 'bodyweight'})`);
 }
 // a set is found by the moment it was saved, so it stays the right one when another copy adds sets in between
 const where0 = (x, f) => f.edit == null ? -1 : f.et ? x.sets.findIndex(s => s.t === f.et) : x.sets[f.edit] ? f.edit : -1;
@@ -865,7 +928,14 @@ const where0 = (x, f) => f.edit == null ? -1 : f.et ? x.sets.findIndex(s => s.t 
 function later(k, fn) { const x = clone(logs[k]); fn(x); x.kept = false; delete asks[k]; save(x); if (v.tab === 'log' && v.active && ids(v.active) === k) { if (v.form?.edit != null) v.form = blank(v.active); drawForm(v.active); } }
 const drop = (x, n) => { const s = x.sets[n]; x.sets.splice(n, 1); if (x.rir) x.rir.splice(n, 1); if (s.t) x.gone = [...(x.gone || []), s.t]; if (!x.sets.length) x.date = ''; };
 document.addEventListener('submit', ev => {
-  ev.preventDefault(); if (Date.now() - hopAt < 500) return; const i = +ev.target.dataset.v, x = docFor(i);   // a double tap must not save a set of the other exercise
+  ev.preventDefault();
+  if (ev.target.id === 'gform') {
+    const g = v.goal, n = exactName(g.n), r = L.num(g.r), w = L.num(g.kg), no = t => { $('gerr').textContent = t; $('gerr').hidden = false; }; if (!n) return no('Choose an exercise.');
+    if (r === null || isNaN(r) || r % 1 || r < 1 || r > 100) return no('Type the reps as a whole number.'); if (w === null || isNaN(w) || w < 0 || w > 700 || w === 0 && !L.goal(bank, logs, { n, r, kg: 0 }, 0, 1).added) return no('Check the weight.');
+    const twin = live().find(z => z.id !== g.id && z.r === r && L.key(z.n) === L.key(n)), id = g.id || (twin ? twin.id : 'g' + Date.now()); if (g.id && twin) setGoal(twin.id, { ...goals[twin.id], del: 1 });
+    setGoal(id, { n, r, kg: w, t: (goals[id] || {}).t || Date.now() }); document.activeElement.blur(); keepGoal(null); paint(); return toast('Goal saved');
+  }
+  if (Date.now() - hopAt < 500) return; const i = +ev.target.dataset.v, x = docFor(i);   // a double tap must not save a set of the other exercise
   if (drill()) { if (!x.result && !x.imported) x.date = ''; x.result = v.form.r.trim() || 'done'; x.note = v.form.n.trim(); stamp(x); putDraft(ids(i)); v.form = { r: x.result, n: x.note }; save(x); drawForm(i); document.activeElement.blur(); return toast('Saved'); }
   const f = v.form, w = L.num(f.w), r = L.num(f.r), p = L.num(f.p), q = L.num(f.i), n0 = where0(x, f), old = n0 < 0 ? null : x.sets[n0];
   if (w === null || isNaN(w) || w > 700) return fail('Check the weight. Type 0 for bodyweight.');
@@ -879,6 +949,7 @@ document.addEventListener('submit', ev => {
 document.addEventListener('input', ev => {
   const m = { fw: 'w', fr: 'r', fp: 'p', fi: 'i', fn: 'n' }[ev.target.id];
   if (m && v.form) { v.form[m] = ev.target.value; keepDraft(); const e = $('ferr'); if (e) e.hidden = true; }
+  if (v.goal && { gn: 1, gr: 1, gk: 1 }[ev.target.id]) { v.goal[{ gn: 'n', gr: 'r', gk: 'kg' }[ev.target.id]] = ev.target.value; store.set('goaldraft', v.goal); if (ev.target.id === 'gn') $('gnl').innerHTML = goalOptions(); $('ghint').textContent = goalHint(); $('gerr').hidden = true; }
   if (ev.target.id === 'q') { v.q = ev.target.value; $('ql').innerHTML = allList(); }
   if (ev.target.id === 'bw') { const n = L.num(ev.target.value); store.set('bw', n > 0 ? n : null); $('est').innerHTML = estBox(); $('tr').innerHTML = trendBox(); }
   if (ev.target.id === 'q2') { v.q2 = ev.target.value; $('bl').innerHTML = bestList(); }
@@ -910,7 +981,7 @@ const ACT = {
   today: () => { v.back = ''; const n = L.today(start, Date.now()); goDay(n.week, n.day, true); },
   back: () => { if (trail[at - 1]?.tab === 'all') return history.back(); v.back = ''; v.tab = 'all'; paint(); },
   up: b => trail[at - 1]?.tab === b.v ? history.back() : ACT.tab(b),
-  thisweek: async () => { const s = L.startFor(v.week, Date.now()); try { await db.doc('settings/app').set({ start: s }); start = s; toast(`Week ${v.week} is now your current week`); } catch (e) { toast("Couldn't save that. Try again."); } paint(); },
+  thisweek: async () => { const s = L.startFor(v.week, Date.now()); try { await db.doc('settings/app').set(settingsDoc({ start: s })); start = s; toast(`Week ${v.week} is now your current week`); } catch (e) { toast("Couldn't save that. Try again."); } paint(); },
   open: b => { const i = +b.v, was = v.active; activate(was === i ? 0 : i); if (was) drawForm(was); drawForm(i); },
   edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n], q = rirOf(logs[ids(i)], +b.n); v.active = i; v.swap = null; v.desc = v.tgt = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', i: q ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); { const d = drafts[ids(i) + '/e'], was = { ...v.form }; if (d && (s.t ? d.et === s.t : d.edit === +b.n)) for (const k of ['w', 'r', 'p', 'i', 'n']) v.form[k] = d[k]; v.form.et = s.t || 0; v.form.was = was; } if (was && was !== i) drawForm(was); drawForm(i); },
   again: b => { const i = +b.v, x = docFor(i), z = x.sets[x.sets.length - 1]; if (!z || Date.now() - z.t < 1500 || Date.now() - hopAt < 500) return;   // a double tap saves once
@@ -918,6 +989,11 @@ const ACT = {
     toast(pr || `${plan()[i - 1].mate ? (x.swap || nm(x.name)) + ', set' : 'Set'} ${x.sets.length} saved: ${i > L.PART && z.w === 0 ? `BW × ${z.r}` : setText(z)}`, () => later(key(x), c => { const n = c.sets.findIndex(s => s.t === mine); if (n >= 0) drop(c, n); }), 'Undo'); },
   start: b => { store.set('timer', { k: timeKey(+b.v), t0: Date.now() }); drawForm(+b.v); },
   stop: b => { const i = +b.v, t = store.get('timer'), k = ids(i); store.set('timer', null); drawForm(i); toast('Timer stopped', () => { store.set('timer', t); if (v.active === i && ids(i) === k) drawForm(i); }, 'Undo'); },
+  addgoal: () => { keepGoal({ n: '', r: '', kg: '' }); paint(); }, nogoal: () => { keepGoal(null); paint(); },
+  goalpick: b => { v.goal.n = b.n; keepGoal(v.goal); paint(); },
+  goalfor: b => { v.tab = 'goals'; keepGoal({ n: nm(b.v), r: '', kg: '' }); paint(); scrollTo(0, 0); },
+  editgoal: b => { const g = goals[b.v]; keepGoal({ id: b.v, n: nm(g.n), r: String(g.r), kg: String(g.kg) }); paint(); scrollTo(0, 0); },
+  delgoal: () => { const id = v.goal.id, old = goals[id]; setGoal(id, { ...old, del: 1 }); keepGoal(null); paint(); toast('Goal deleted', () => { setGoal(id, old); paintAll(); }, 'Undo'); },
   pt: b => { v.pt = +b.n; $('tr').innerHTML = trendBox(); },
   tgt: b => { const i = +b.v, e = plan()[i - 1], open = v.tgt != null; v.swap = null; v.desc = null; v.tgt = open ? null : { a: String(e.a ?? ''), b: String(e.b ?? '') }; drawForm(i); }, notgt: b => { v.tgt = null; drawForm(+b.v); },
   savetgt: b => { const i = +b.v, e = plan()[i - 1], p = e.was || e, g = e.m === 'Giant Set', a = g ? null : L.num(v.tgt.a), r = L.num(v.tgt.b), bad = (n, top) => n === null || isNaN(n) || n % 1 || n < 1 || n > top, no = t => { $('terr').textContent = t; $('terr').hidden = false; };
@@ -943,7 +1019,7 @@ const ACT = {
   desc: b => { const i = +b.v; v.desc = v.desc == null ? descOf(plan()[i - 1], logs[ids(i)]) : null; v.swap = null; drawForm(i); }, nodesc: b => { v.desc = v.tgt = null; drawForm(+b.v); },
   savedesc: b => setDesc(+b.v, v.desc.trim()), resetdesc: b => setDesc(+b.v, ''),
   block: b => { v.tab = 'block'; v.block = +b.v; paint(); scrollTo(0, 0); },
-  one: b => { v.from = v.tab === 'best' || v.tab === 'log' ? v.tab : 'all'; v.tab = 'one'; v.name = b.v; v.pt = null; paint(); scrollTo(0, 0); },
+  one: b => { v.from = v.tab === 'best' || v.tab === 'log' || v.tab === 'goals' ? v.tab : v.tab === 'one' ? v.from : 'all'; v.tab = 'one'; v.name = b.v; v.pt = null; paint(); scrollTo(0, 0); },
   workout: b => { v.back = 1; goDay(+b.w, b.v, false); },
   cleardrill: b => { const x = docFor(+b.v); x.result = ''; x.note = ''; x.date = ''; putDraft(ids(+b.v)); save(x); v.form = blank(+b.v); drawForm(+b.v); },
   force: b => { const k = ids(+b.v); delete asks[k]; sendSheet(k); }, leave: b => { const x = docFor(+b.v); delete asks[key(x)]; x.kept = true; save(x); },
@@ -963,7 +1039,7 @@ async function boot(d) {
   if (!db) { ready = true; return paintNotes(); }
   const place = () => { if (placed || !loaded) return; placed = true; if (back) { v = back; paint(); } else { const n = L.today(start, Date.now()); goDay(n.week, n.day, true); const d = plan().findIndex((_, q) => !_.cut && drafts[ids(q + 1)]) + 1; if (d && d !== v.active) { activate(d); paint(); $('c' + d).scrollIntoView({ block: 'start' }); } } flush(); };
   let gotS = false, gotL = false; const both = () => { if (gotS && gotL && !loaded) { loaded = true; place(); } };
-  db.doc('settings/app').onSnapshot(s => { const x = s.data(); if (x && x.start) start = x.start; if (!s.metadata.fromCache) gotS = true; both(); if (placed) paintAll(); }, () => { gotS = true; both(); });
+  db.doc('settings/app').onSnapshot(s => { const x = s.data(); if (x && x.start) start = x.start; takeGoals(x); if (!s.metadata.fromCache) gotS = true; both(); if (placed) paintAll(); }, () => { gotS = true; both(); });
   db.doc('bank/lifts').onSnapshot(s => { const x = s.data(); if (x && x.x) { bank = x.x; if (placed) paintAll(); } }, () => {});
   db.collection('logs').onSnapshot(s => {
     s.docChanges().forEach(c => { const k = c.doc.id;
