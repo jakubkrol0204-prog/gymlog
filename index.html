@@ -804,8 +804,9 @@ function goalList() {                   // closest first, reached ones at the en
 const goalNames = () => { const m = new Map(), add = n => { if (n && n !== '—' && !m.has(L.key(n))) m.set(L.key(n), n); }; names().forEach(([n]) => add(n)); bank.forEach(x => add(x.n)); P.base.forEach(([, l]) => l.forEach(add)); return [...m.values()]; };
 const exactName = t => goalNames().find(n => L.key(n) === L.key(t) || L.key(nm(n)) === L.key(t)) || t.trim();
 function goalOptions() {
-  const q = L.key(v.goal.n); if (!q) return ''; const all = goalNames(); if (all.some(n => L.key(nm(n)) === q)) return '';
-  return all.filter(n => L.key(nm(n)).includes(q)).slice(0, 12).map(n => `<li><button type="button" data-act="goalpick" data-n="${esc(nm(n))}">${esc(nm(n))}</button></li>`).join('');
+  const q = L.key(v.goal.n); if (!q || v.goal.got === q) return '';   // got: tapped in the list, so the list can close
+  const rank = n => { const k = L.key(nm(n)); return k === q ? 0 : k.startsWith(q) ? 1 : 2; };
+  return goalNames().filter(n => L.key(nm(n)).includes(q)).sort((a, b) => rank(a) - rank(b)).slice(0, 12).map(n => `<li><button type="button" data-act="goalpick" data-n="${esc(nm(n))}">${esc(nm(n))}</button></li>`).join('');
 }
 function goalHint() {
   const r = L.num(v.goal.r), n = v.goal.n.trim(); if (!n || !(r >= 1) || r % 1) return ''; const m = goalOf({ n: exactName(n), r, kg: 0 });
@@ -990,9 +991,9 @@ const ACT = {
   start: b => { store.set('timer', { k: timeKey(+b.v), t0: Date.now() }); drawForm(+b.v); },
   stop: b => { const i = +b.v, t = store.get('timer'), k = ids(i); store.set('timer', null); drawForm(i); toast('Timer stopped', () => { store.set('timer', t); if (v.active === i && ids(i) === k) drawForm(i); }, 'Undo'); },
   addgoal: () => { keepGoal({ n: '', r: '', kg: '' }); paint(); }, nogoal: () => { keepGoal(null); paint(); },
-  goalpick: b => { v.goal.n = b.n; keepGoal(v.goal); paint(); },
-  goalfor: b => { v.tab = 'goals'; keepGoal({ n: nm(b.v), r: '', kg: '' }); paint(); scrollTo(0, 0); },
-  editgoal: b => { const g = goals[b.v]; keepGoal({ id: b.v, n: nm(g.n), r: String(g.r), kg: String(g.kg) }); paint(); scrollTo(0, 0); },
+  goalpick: b => { v.goal.n = b.n; v.goal.got = L.key(b.n); keepGoal(v.goal); paint(); },
+  goalfor: b => { v.tab = 'goals'; keepGoal({ n: nm(b.v), got: L.key(nm(b.v)), r: '', kg: '' }); paint(); scrollTo(0, 0); },
+  editgoal: b => { const g = goals[b.v]; keepGoal({ id: b.v, n: nm(g.n), got: L.key(nm(g.n)), r: String(g.r), kg: String(g.kg) }); paint(); scrollTo(0, 0); },
   delgoal: () => { const id = v.goal.id, old = goals[id]; setGoal(id, { ...old, del: 1 }); keepGoal(null); paint(); toast('Goal deleted', () => { setGoal(id, old); paintAll(); }, 'Undo'); },
   pt: b => { v.pt = +b.n; $('tr').innerHTML = trendBox(); },
   tgt: b => { const i = +b.v, e = plan()[i - 1], open = v.tgt != null; v.swap = null; v.desc = null; v.tgt = open ? null : { a: String(e.a ?? ''), b: String(e.b ?? '') }; drawForm(i); }, notgt: b => { v.tgt = null; drawForm(+b.v); },
