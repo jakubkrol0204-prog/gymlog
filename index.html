@@ -183,6 +183,7 @@ nav button[aria-current=true]{color:var(--ink);box-shadow:inset 0 4px var(--y)}
 #toast{position:fixed;z-index:9;inset:calc(env(safe-area-inset-top) + 8px) 16px auto;max-width:500px;margin:auto;background:#111;color:#fff;border-radius:10px;padding:4px 16px;display:flex;justify-content:space-between;align-items:center;border:1px solid #444}
 #toast[hidden]{display:none}#toast button{font-weight:600;color:var(--y)}
 .sup{border-left:5px solid var(--y);padding-left:12px}.sup .both{display:inline-block;background:var(--y);color:#111;font-size:14px;font-weight:600;border-radius:4px;padding:1px 8px;margin:14px 0 8px}.sup .with{border-top:1px dashed var(--line);margin-top:12px;padding-top:12px}
+.evy{display:flex;align-items:center;gap:10px;min-height:44px;font-weight:600}.evy input{width:24px;height:24px;accent-color:var(--y);flex:none}
 </style></head><body>
 <header><div class="wrap" id="head"></div></header>
 <main class="wrap"><div id="notes" role="status"></div><div id="main"><p>Loading your log…</p></div></main>
@@ -386,7 +387,12 @@ const Logic = (() => {
   };
   const ssOf = (prog, logs, w, d, e) => {  // chosen once, it stays for the next weeks with the same exercise in this place
     const n = key(prog.weeks[w - 1][d - 1].ex[e - 1].n);
-    for (let p = w; p > 0 && key(prog.weeks[p - 1][d - 1].ex[e - 1].n) === n; p--) { const x = logs[id(p, d, e)]; if (x && x.ss !== undefined) return x.ss; }
+    const pair = !!split(prog.weeks[w - 1][d - 1].ex[e - 1]);
+    for (let p = w; p > 0; p--) {
+      const q = prog.weeks[p - 1][d - 1].ex[e - 1], x = logs[id(p, d, e)], s = x && x.ss, on = key(q.n) === n; if (!on && !(pair && split(q))) return;
+      if (s && s.k) return pair ? s : undefined;   // k: another jump in a pair of the plan, in every later week of that pair, also when the lift's name changes a bit
+      if (on && s !== undefined) return s;
+    }
   };
   const pairs = (prog, w, d, logs, out) => {
     const ex = prog.weeks[w - 1][d - 1].ex, n = ex.length, join = (i, j) => { out[i - 1] = { ...out[i - 1], mate: j }; out[j - 1] = { ...out[j - 1], mate: i, second: 1 }; };
@@ -394,10 +400,10 @@ const Logic = (() => {
       if (ex[i - 1].cut || out[i - 1].mate) continue;
       const ss = ssOf(prog, logs, w, d, i), z = split(ex[i - 1]), x = logs[id(w, d, i + PART)], had = x && x.sets.length;
       if (ss && ss.e && !had) { const o = ex[ss.e - 1]; if (ss.e > i && o && !o.cut && !out[ss.e - 1].mate && key(o.n) === key(ss.n)) join(i, ss.e); continue; }
-      const two = ss ? { n: ss.n, m: 'No progression', p: '', c: '', plus: /jump/i.test(ss.n) ? 1 : 0 } : ss === 0 ? null : z && z.two; if (!two && !had) continue;
+      const two = ss && ss.k ? (ss.n ? { ...z.two, n: ss.n, p: `${z.two.a} × ${z.two.b}` } : z.two) : ss ? { n: ss.n, m: 'No progression', p: '', c: '', plus: /jump/i.test(ss.n) ? 1 : 0 } : ss === 0 ? null : z && z.two; if (!two && !had) continue;
       if (z && ss !== 0) out[i - 1] = { ...out[i - 1], sh: z.sh, p: z.p, sn: z.sn };
       while (out.length < PART + n) out.push({ n: '—', cut: 1, gone: 1 });
-      out[i + PART - 1] = eff(had && !(two && key(two.n) === key(x.name)) ? { n: x.name, m: 'No progression', p: '', c: '' } : two, x); join(i, i + PART);
+      out[i + PART - 1] = eff(had && !(two && key(two.n) === key(x.name)) ? { n: x.name, m: 'No progression', p: '', c: '' } : two, x); if (z && ss !== 0 && (!ss || ss.k)) out[i + PART - 1] = { ...out[i + PART - 1], auto: 1, kept: ss && ss.n ? z.two.n : '' }; join(i, i + PART);
     }
     return out;
   };
@@ -677,7 +683,7 @@ function describe(i) {
 }
 function picker(i) {
   const e = plan()[i - 1], x = logs[ids(i)];
-  return `<div class="pick"><label for="sw">${drill() ? `Change ${esc(e.n)}, week ${v.week} only` : `Swap ${esc(e.sh || e.n)} for this day only`}<input class="in" id="sw" autocomplete="off" placeholder="Search or type any exercise" value="${esc(v.swap)}"></label><ul id="swl">${options(i)}</ul>${x && x.swap ? `<button class="link" data-act="unswap" data-v="${i}">Go back to ${esc(drill() ? e.base : e.sh || e.n)}</button>` : ''} <button class="link" data-act="noswap" data-v="${i}">Close</button></div>`;
+  return `<div class="pick"><label for="sw">${drill() ? `Change ${esc(e.n)}, week ${v.week} only` : e.auto ? `Swap ${esc(x && x.swap || e.n)}` : `Swap ${esc(e.sh || e.n)} for this day only`}<input class="in" id="sw" autocomplete="off" placeholder="Search or type any exercise" value="${esc(v.swap)}"></label>${e.auto ? '<label class="evy"><input type="checkbox" id="evy" checked>Every week from now on</label>' : ''}<ul id="swl">${options(i)}</ul>${e.kept ? `<button class="link" data-act="planjump" data-v="${i}">Go back to ${esc(e.kept)}</button>` : ''}${x && x.swap ? `<button class="link" data-act="unswap" data-v="${i}">Go back to ${esc(drill() ? e.base : e.sh || e.n)}</button>` : ''} <button class="link" data-act="noswap" data-v="${i}">Close</button></div>`;
 }
 function supBox(i) {                    // superset with another exercise of this day, or with any other one
   const e = plan()[i - 1];
@@ -883,6 +889,10 @@ document.addEventListener('input', ev => {
 });
 // ss on the first exercise of the pair; the old choice comes back with Undo
 const setSup = (i, ss, text) => { const x = docFor(i), had = x.ss; x.ss = ss; save(x); paint(); toast(text, () => { const c = clone(logs[key(x)]); if (had === undefined) delete c.ss; else c.ss = had; save(c); activate(0); paint(); }, 'Undo'); };
+// another jump in a pair of the plan: from this week on, same sets and reps
+const setJump = (j, n) => { const i = plan()[j - 1].mate; let z = logs[ids(j)]; const had = z && z.sets.length;
+  if (z && !had && (z.swap || z.desc)) { z = clone(z); z.swap = z.desc = ''; save(z); } putDraft(ids(j));
+  activate(had ? 0 : j); setSup(i, n ? { n, k: 1 } : { k: 1 }, had ? `Changed from next week. Sets you already saved here stay ${z.swap || z.name}.` : `${n || 'The plan’s jump'}: from this week on`); if (!had) { v.form = blank(j); drawForm(j); } };
 const setSwap = (i, n) => { const x = docFor(i); x.swap = L.key(n) === L.key(x.name) ? '' : n; x.kept = false; delete asks[key(x)]; v.swap = null; putDraft(ids(i)); putDraft(ids(i) + '/e'); save(x); v.form = blank(i); drawForm(i); };
 const setTgt = (i, t) => { const x = docFor(i); x.tgt = t; x.kept = false; tgtAsked = false; delete asks[key(x)]; v.tgt = null; save(x); drawForm(i); toast(t ? `This day: ${L.aim(plan()[i - 1])}` : 'The plan is back'); };
 const setDesc = (i, t) => { const x = docFor(i), p = plan()[i - 1].p || ''; x.desc = t === p.trim() ? '' : t; v.desc = v.tgt = null; save(x); drawForm(i); toast(x.desc ? 'Description saved' : p ? 'Program text is back' : 'Description removed'); };
@@ -927,7 +937,8 @@ const ACT = {
   unsup: b => { const e = plan()[b.v - 1], i = e.second ? e.mate : +b.v, j = e.second ? +b.v : e.mate, z = logs[ids(j)];
     if (j > L.PART && z && z.sets.length) return toast(`${z.swap || z.name} has sets here. Delete them first.`);
     putDraft(ids(j)); activate(i); setSup(i, 0, 'Superset removed'); },
-  pick: b => { if (!drill()) return setSwap(+b.v, b.n); const x = docFor(+b.v); if (x.added) { x.name = b.n; x.swap = ''; } else x.swap = L.key(b.n) === L.key(x.name) ? '' : b.n; x.desc = b.d || ''; change([x], `Changed to ${b.n}`, () => { v.swap = null; }); },
+  planjump: b => setJump(+b.v, ''),
+  pick: b => { if ($('evy')?.checked) return setJump(+b.v, b.n); if (!drill()) return setSwap(+b.v, b.n); const x = docFor(+b.v); if (x.added) { x.name = b.n; x.swap = ''; } else x.swap = L.key(b.n) === L.key(x.name) ? '' : b.n; x.desc = b.d || ''; change([x], `Changed to ${b.n}`, () => { v.swap = null; }); },
   unswap: b => { if (!drill()) return setSwap(+b.v, plan()[b.v - 1].n); const x = docFor(+b.v); x.swap = x.desc = ''; change([x], `${x.name} is back`, () => { v.swap = null; }); },
   desc: b => { const i = +b.v; v.desc = v.desc == null ? descOf(plan()[i - 1], logs[ids(i)]) : null; v.swap = null; drawForm(i); }, nodesc: b => { v.desc = v.tgt = null; drawForm(+b.v); },
   savedesc: b => setDesc(+b.v, v.desc.trim()), resetdesc: b => setDesc(+b.v, ''),
