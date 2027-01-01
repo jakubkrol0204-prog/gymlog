@@ -182,6 +182,7 @@ nav button{min-height:56px;font-weight:600;color:var(--soft)}
 nav button[aria-current=true]{color:var(--ink);box-shadow:inset 0 4px var(--y)}
 #toast{position:fixed;z-index:9;inset:calc(env(safe-area-inset-top) + 8px) 16px auto;max-width:500px;margin:auto;background:#111;color:#fff;border-radius:10px;padding:4px 16px;display:flex;justify-content:space-between;align-items:center;border:1px solid #444}
 #toast[hidden]{display:none}#toast button{font-weight:600;color:var(--y)}
+.sup{border-left:5px solid var(--y);padding-left:12px}.sup .both{display:inline-block;background:var(--y);color:#111;font-size:14px;font-weight:600;border-radius:4px;padding:1px 8px;margin:14px 0 8px}.sup .with{border-top:1px dashed var(--line);margin-top:12px;padding-top:12px}
 </style></head><body>
 <header><div class="wrap" id="head"></div></header>
 <main class="wrap"><div id="notes" role="status"></div><div id="main"><p>Loading your log…</p></div></main>
@@ -242,7 +243,7 @@ const Logic = (() => {
   };
   const suggest = (prog, logs, w, d, e) => {   // looks back in the same slot; swapped days are skipped
     const cur = prog.weeks[w - 1][d - 1].ex[e - 1];
-    if (cur.cut || cur.m === 'No progression') return null;
+    if (!cur || cur.cut || cur.m === 'No progression') return null;
     for (let p = w - 1; p > 0; p--) {
       const doc = logs[id(p, d, e)], pe = eff(prog.weeks[p - 1][d - 1].ex[e - 1], doc);
       if (key(pe.n) !== key(cur.n)) return null;
@@ -308,6 +309,7 @@ const Logic = (() => {
       const weeks = docs.map(e1rm), has = weeks.filter(x => x !== null);
       rows.push({ d: String(d), n: ex.n, plus: ex.plus, weeks, best: has.length ? Math.max(...has) : null, kg: docs.reduce((a, s) => a + volume(s), 0), reps: docs.reduce((a, s) => a + total(s), 0) });
     }
+    for (let d = 1; d < 6; d++) for (let e = 1; e < 6; e++) { const by = new Map(); ws.forEach((w, k) => { const x = logs[id(w, d, e + PART)]; if (!x || !x.sets.length) return; const n = x.swap || x.name, g = by.get(key(n)) || { d: String(d), n, weeks: [null, null, null, null], best: null, kg: 0, reps: 0 }; g.weeks[k] = e1rm(x.sets) || null; g.best = Math.max(g.best || 0, g.weeks[k] || 0) || null; g.kg += volume(x.sets); g.reps += total(x.sets); by.set(key(n), g); }); let at = -1; rows.forEach((r, i) => { if (+r.d <= d) at = i; }); rows.splice(at + 1, 0, ...by.values()); }
     for (const d of ['T', 'S']) { const by = new Map(); ws.forEach((w, k) => slots(prog, logs, w, d).forEach(x => { if (x.hidden || !x.result) return; const n = x.swap || x.name, g = by.get(key(n)) || { d, n, weeks: ['', '', '', ''] }; g.weeks[k] = g.weeks[k] ? g.weeks[k] + ', ' + x.result : x.result; by.set(key(n), g); })); drills.push(...by.values()); }
     const st = ws.flatMap(w => [1, 2, 3, 4, 5].map(d => status(prog, logs, w, String(d))));
     return { rows, drills, ws, days: st.filter(s => s.n).length, kg: st.reduce((a, s) => a + s.kg, 0), reps: st.reduce((a, s) => a + s.reps, 0) };
@@ -374,7 +376,34 @@ const Logic = (() => {
   const startFor = (w, t) => { const x = parse(ymd(t)); x.setDate(x.getDate() - (x.getDay() + 6) % 7 - (w - 1) * 7); return ymd(x); };
   // Thursday and Sunday can be changed: a record may rename its slot (swap), describe it (desc), hide it, or be an added exercise.
   const MAXDRILLS = 20, base = (prog, w, d) => prog.extra[d][Math.floor((w - 1) / 4)];
-  const plan = (prog, w, d, logs) => plan0(prog, w, d, logs).map((e, i) => eff(e, logs && logs[id(w, d, i + 1)]));
+  // ---- supersets. The second exercise has its own record: exercise number + 10 (w02-d4-e11 goes with w02-d4-e1). It is in the log, not in the week's block of the sheet.
+  // A plan name like "lift + jump" is such a pair by itself. x.ss on the first exercise: { n } = with an extra exercise, { n, e } = with exercise e of the same day, 0 = not a superset.
+  const PART = 10, part = x => x.ex > PART && x.day !== 'T' && x.day !== 'S';
+  const split = e => {
+    const m = /^(.+) \+ (.*jump.*)$/i.exec(e.n || ''), [head, ...rest] = (e.p || '').split(' — '), at = head.lastIndexOf(' + '); if (!m || at < 0 || e.cut) return null;
+    const tail = head.slice(at + 3), x = /^(\d+) × (\d+)/.exec(tail), y = /^(\d+) /.exec(tail), s = /^(\d+) × /.exec(head); if (!s || !x && !y) return null;
+    return { sh: m[1], p: [head.slice(0, at), ...rest].join(' — '), sn: +s[1], two: { n: /broad/i.test(tail) ? 'Broad Jump' : /box/i.test(tail) ? 'Box Jump' : m[2], m: 'Sets x Reps', a: x ? +x[1] : +s[1], b: x ? +x[2] : +y[1], p: tail, c: 'Jumps', plus: 1 } };
+  };
+  const ssOf = (prog, logs, w, d, e) => {  // chosen once, it stays for the next weeks with the same exercise in this place
+    const n = key(prog.weeks[w - 1][d - 1].ex[e - 1].n);
+    for (let p = w; p > 0 && key(prog.weeks[p - 1][d - 1].ex[e - 1].n) === n; p--) { const x = logs[id(p, d, e)]; if (x && x.ss !== undefined) return x.ss; }
+  };
+  const pairs = (prog, w, d, logs, out) => {
+    const ex = prog.weeks[w - 1][d - 1].ex, n = ex.length, join = (i, j) => { out[i - 1] = { ...out[i - 1], mate: j }; out[j - 1] = { ...out[j - 1], mate: i, second: 1 }; };
+    for (let i = 1; i <= n; i++) {
+      if (ex[i - 1].cut || out[i - 1].mate) continue;
+      const ss = ssOf(prog, logs, w, d, i), z = split(ex[i - 1]), x = logs[id(w, d, i + PART)], had = x && x.sets.length;
+      if (ss && ss.e && !had) { const o = ex[ss.e - 1]; if (ss.e > i && o && !o.cut && !out[ss.e - 1].mate && key(o.n) === key(ss.n)) join(i, ss.e); continue; }
+      const two = ss ? { n: ss.n, m: 'No progression', p: '', c: '', plus: /jump/i.test(ss.n) ? 1 : 0 } : ss === 0 ? null : z && z.two; if (!two && !had) continue;
+      if (z && ss !== 0) out[i - 1] = { ...out[i - 1], sh: z.sh, p: z.p, sn: z.sn };
+      while (out.length < PART + n) out.push({ n: '—', cut: 1, gone: 1 });
+      out[i + PART - 1] = eff(had && !(two && key(two.n) === key(x.name)) ? { n: x.name, m: 'No progression', p: '', c: '' } : two, x); join(i, i + PART);
+    }
+    return out;
+  };
+  const groups = pl => pl.map((e, i) => e.second || e.gone ? null : e.mate ? [i + 1, e.mate] : [i + 1]).filter(Boolean);
+  const plan = (prog, w, d, logs) => { const out = plan0(prog, w, d, logs).map((e, i) => eff(e, logs && logs[id(w, d, i + 1)])); return d === 'T' || d === 'S' || !logs ? out : pairs(prog, w, d, logs, out); };
+  const OLD = 25;                          // before Friday of week 2 the jumps had no place of their own, so a workout is not "half done" without them
   const plan0 = (prog, w, d, logs) => {
     if (d !== 'T' && d !== 'S') return prog.weeks[w - 1][d - 1].ex;
     const b = base(prog, w, d), out = [];
@@ -407,12 +436,12 @@ const Logic = (() => {
     return { docs, weeks, skipped };
   };
   const status = (prog, logs, w, d) => {
-    const ex = plan(prog, w, d, logs).map((e, i) => [e, logs[id(w, d, i + 1)]]).filter(([e]) => !e.cut);
+    const ex = plan(prog, w, d, logs).map((e, i) => [e, logs[id(w, d, i + 1)], i + 1]).filter(([e, x, i]) => !e.cut && !(i > PART && d !== 'T' && d !== 'S' && order({ week: w, day: String(d) }) < OLD && !(x && x.sets.length)));
     const done = ex.filter(([, x]) => x && (x.sets.length || x.result)), sets = done.flatMap(([, x]) => x.sets);
     return { of: ex.length, n: done.length, state: !done.length ? 'none' : done.length < ex.length ? 'half' : 'done', reps: total(sets), kg: volume(sets),
-      names: done.map(([e, x]) => x.swap || e.n), date: done.map(([, x]) => x.date).filter(Boolean).sort()[0] || '', old: done.some(([, x]) => x.imported) };
+      names: done.map(([e, x]) => x.swap || e.sh || e.n), date: done.map(([, x]) => x.date).filter(Boolean).sort()[0] || '', old: done.some(([, x]) => x.imported) };
   };
-  return { merge, eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
+  return { PART, part, split, groups, merge, eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;
 </script>
@@ -482,9 +511,10 @@ const SHORT = { 1: 'Mon', 2: 'Tue', 3: 'Wed', T: 'Thu', 4: 'Fri', 5: 'Sat', S: '
 let bank = [], start = '2026-12-21', logs = {}, pend = store.get('pending') || {}, loaded = false, late = false, dbErr = '', db, mcp, ready = false;
 let sheet = store.get('sheetok') ? 'ok' : 'new', sheetMsg = '', asks = {}, opened = L.ymd(Date.now());
 let v = { tab: 'log', week: 1, day: '1', active: 0, name: '', from: 'all', q2: '', q: '', back: '', form: null, swap: null, moved: false };
+const SHORTS = new Map(P.weeks.flat().flatMap(d => d.ex).map(e => [e, L.split(e)]).filter(([, z]) => z).map(([e, z]) => [L.key(e.n), z.sh])), nm = n => SHORTS.get(L.key(n)) || n;   // a "lift + jump" name is shown as the lift
 const nice = s => s ? L.parse(s).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
 const title = d => d === 'T' ? 'Conditioning day' : d === 'S' ? 'Athletic day' : P.weeks[0][d - 1].t.replace(/^Day \d • /, '').replace(/ \(.*/, '');
-const ids = e => L.id(v.week, v.day, e), plan = () => L.plan(P, v.week, v.day, logs), drill = () => v.day === 'T' || v.day === 'S';
+const ids = e => L.id(v.week, v.day, e), plan = () => L.plan(P, v.week, v.day, logs), groups = () => L.groups(plan()), drill = () => v.day === 'T' || v.day === 'S';
 const clone = x => JSON.parse(JSON.stringify(x));
 
 // ---------- saving: phone first, then the log, then the sheet
@@ -508,7 +538,7 @@ async function push(k) {
 }
 function again() { clearTimeout(retryT); retryT = setTimeout(flush, Math.min(60000, 4000 * 2 ** retry++)); }
 function flush() { tgtAsked = false; Object.keys(pend).forEach(push); sendSheet(); }
-const strength = x => x.day !== 'T' && x.day !== 'S';
+const strength = x => x.day !== 'T' && x.day !== 'S' && !L.part(x);   // has a place in the week's block of the sheet
 const held = x => !tgtOn && L.dirty(x, rirOn, true) && !L.dirty(x, rirOn, false);   // changed sets and reps, but the sheet's script was too old last time: ask again once per opening
 const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn, tgtOn || !tgtAsked) && !asks[key(x)]);
 const payload = r => { if (r && r.payload !== undefined) return r.payload; const t = r && r.content && r.content[0] && r.content[0].text; try { return JSON.parse(t); } catch (e) { return t; } };
@@ -561,7 +591,7 @@ function paintHead() {
   const now = L.today(start, Date.now());
   document.body.dataset.b = v.tab === 'block' ? v.block : L.blockOf(v.tab === 'log' ? v.week : now.week);
   if (v.tab === 'block') { $('head').innerHTML = `<h1>Block ${v.block} summary</h1><p>Weeks ${v.block * 4 - 3}–${v.block * 4}${L.blockOf(now.week) === v.block ? ', still running' : ''}</p><div class="row"><button class="link" data-act="up" data-v="all">Back to all workouts</button></div>`; return; }
-  if (v.tab !== 'log') { $('head').innerHTML = `<h1>${v.tab === 'one' ? esc(v.name) : v.tab === 'best' ? 'Best lifts' : 'All workouts'}</h1>` + (v.tab === 'one' ? `<button class="link" data-act="up" data-v="${v.from}">Back to ${v.from === 'best' ? 'best lifts' : v.from === 'log' ? 'the workout' : 'all workouts'}</button>` : v.tab === 'best' ? '<p>Heaviest weight for 1 to 12 reps</p>' : ''); return; }
+  if (v.tab !== 'log') { $('head').innerHTML = `<h1>${v.tab === 'one' ? esc(nm(v.name)) : v.tab === 'best' ? 'Best lifts' : 'All workouts'}</h1>` + (v.tab === 'one' ? `<button class="link" data-act="up" data-v="${v.from}">Back to ${v.from === 'best' ? 'best lifts' : v.from === 'log' ? 'the workout' : 'all workouts'}</button>` : v.tab === 'best' ? '<p>Heaviest weight for 1 to 12 reps</p>' : ''); return; }
   const s = L.status(P, logs, v.week, v.day), day = s.date || (s.old ? '' : L.planned(start, v.week, v.day)), isNow = now.week === v.week && now.day === v.day;
   $('head').innerHTML = `<div class="week"><button data-act="week" data-v="-1" aria-label="Week before" ${v.week < 2 ? 'disabled' : ''}>‹</button><strong>Block ${L.blockOf(v.week)} · Week ${v.week} of 16</strong><button data-act="week" data-v="1" aria-label="Next week" ${v.week > 15 ? 'disabled' : ''}>›</button></div>
   <h1>${esc(title(v.day))}</h1><p>${isNow ? 'Today, ' : ''}${SHORT[v.day]}${day ? ' ' + nice(day) : ''} · ${s.n} of ${s.of} ${drill() ? 'drills' : 'exercises'}${s.kg ? ` · ${s.reps} reps · ${L.kg(Math.round(s.kg))} kg` : ''}</p>
@@ -583,14 +613,15 @@ const line = sets => { const out = []; sets.forEach(s => { const z = out[out.len
 const stamps = (sets, n) => { const s = sets[n], g = L.gap(sets, n); return [s.at != null ? 'at ' + L.clock(s.at) : '', g != null ? '+' + L.clock(g) : ''].filter(Boolean); };
 const timesLine = sets => { const a = sets.filter(s => s.at != null).map(s => L.clock(s.at)), g = sets.map((_, n) => L.gap(sets, n)).filter(z => z != null).map(L.clock); return [a.length ? `<b>Sets at</b> ${a.join(', ')}` : '', g.length ? `<b>Between sets</b> ${g.join(', ')}` : ''].filter(Boolean).join('<br>'); };
 const timerOf = k => { const t = store.get('timer'); return t && t.k === k && Date.now() - t.t0 < 108e5 ? t : null; };   // forgotten after 3 hours
+const timeKey = i => { const e = plan()[i - 1]; return ids(e && e.second ? e.mate : i); };   // a superset has one timer
 function timeBar(i, e, x) {
-  const t = timerOf(ids(i)), n = x ? x.sets.length : 0, s = n ? x.sets[n - 1] : null, lim = t && e.m === 'Density' && !(x && x.swap) ? e.a * 60 : 0;
-  return `<div class="tm"><div>${t ? `<span class="num" id="tmc" data-t="${t.t0}" data-lim="${lim}"></span>${lim ? `<small>of ${L.clock(lim)}</small>` : ''}` : ''}${s && s.t && Date.now() - s.t < 36e5 ? `<small id="tmr" data-t="${s.t}" data-n="${n}"></small>` : ''}</div><button type="button" class="link" data-act="${t ? 'stop' : 'start'}" data-v="${i}">${t ? 'Stop timer' : 'Start timer'}</button></div>`;
+  const t = timerOf(timeKey(i)), m = e.mate && logs[ids(e.mate)], n = x ? x.sets.length : 0, s = [n ? x.sets[n - 1] : null, m && m.sets[m.sets.length - 1]].filter(Boolean).sort((a, b) => b.t - a.t)[0], lim = t && e.m === 'Density' && !(x && x.swap) ? e.a * 60 : 0;
+  return `<div class="tm"><div>${t ? `<span class="num" id="tmc" data-t="${t.t0}" data-lim="${lim}"></span>${lim ? `<small>of ${L.clock(lim)}</small>` : ''}` : ''}${s && s.t && Date.now() - s.t < 36e5 ? `<small id="tmr" data-t="${s.t}" data-n="${e.mate ? '' : n}"></small>` : ''}</div><button type="button" class="link" data-act="${t ? 'stop' : 'start'}" data-v="${i}">${t ? 'Stop timer' : 'Start timer'}</button></div>`;
 }
 function tick() {
   const c = $('tmc'), r = $('tmr'), now = Date.now();
   if (c) { const s = (now - c.dataset.t) / 1000, lim = +c.dataset.lim; c.textContent = L.clock(s); c.classList.toggle('over', !!lim && s >= lim); }
-  if (r) { const s = (now - r.dataset.t) / 1000; r.textContent = s < 3600 ? `Since set ${r.dataset.n}: ${L.clock(s)}` : ''; }
+  if (r) { const s = (now - r.dataset.t) / 1000; r.textContent = s < 3600 ? `Since ${r.dataset.n ? 'set ' + r.dataset.n : 'last set'}: ${L.clock(s)}` : ''; }
 }
 setInterval(() => { if (!document.hidden) tick(); }, 1000);
 const where = x => `Week ${x.week}, ${SHORT[x.day]}${x.date ? ' ' + nice(x.date) : ''}`;
@@ -599,12 +630,12 @@ function cardTop(i) {
   if (e.cut) return `<div class="top"><h2>${strengthDay() ? 'Nothing here this week' : 'Free slot'}</h2></div>${e.p ? `<p class="p">${esc(e.p)}</p>` : ''}`;
   if (drill()) return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(e.n)}</h2><small>${esc(e.c)}</small></div>${x && x.result ? `<div class="count full"><span class="num">${esc(x.result)}</span></div>` : ''}</button>${on ? '' : unsaved(i)}${descOf(e, x) ? `<p class="p">${esc(descOf(e, x))}</p>` : ''}${x && x.note ? `<p class="last">${esc(x.note)}</p>` : ''}`;
   const c = L.count(x && x.swap ? { m: '' } : e, sets), sg = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = on ? L.last(P, logs, v.week, +v.day, i, name) : null;
-  return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(name)}</h2>${x && x.swap ? `<small>Today instead of ${esc(e.n)}</small>` : ''}</div><div class="count ${c.full ? 'full' : ''}"><span class="num">${c.big}</span><small>${c.unit} · ${c.small}</small></div></button>
+  return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(x && x.swap || e.sh || e.n)}</h2>${x && x.swap ? `<small>Today instead of ${esc(e.sh || e.n)}</small>` : ''}</div><div class="count ${c.full ? 'full' : ''}"><span class="num">${c.big}</span><small>${c.unit} · ${c.small}</small></div></button>
   ${e.was && !x.swap ? `<p class="last"><b>Changed for this day: ${L.aim(e)}</b> (plan ${L.aim(e.was)})</p>` : ''}<p class="p">${esc(descOf(e, x))}</p>
   ${sg && (on || !sets.length) ? `<div class="say ${sg.add ? 'add' : ''}"><span class="num">${sg.add ? 'ADD WEIGHT' : 'KEEP WEIGHT'} → ${L.kg(sg.kg)} kg${e.plus ? ' added' : ''}</span>Week ${sg.week}: ${sg.count.big} ${sg.count.unit}</div>` : ''}
   ${on ? `<p class="last">${la ? `<b>${where(la)}:</b> ${esc(line(la.sets))}` : 'First time in this log.'}</p>${la && timesLine(la.sets) ? `<p class="last">${timesLine(la.sets)}</p>` : ''}` : ''}
-  ${on ? bestLine(name, e, x, la) : ''}
-  ${on ? '' : unsaved(i)}${sets.length ? `<ol class="sets">${sets.map((s, n) => `<li><button data-act="edit" data-v="${i}" data-n="${n}" aria-pressed="${!!(on && v.form && v.form.edit === n)}" aria-label="Set ${n + 1}, change"><span class="n">${n + 1}</span><span class="num">${setText(s)}</span><span class="x">${[s.rpe != null && s.rpe !== '' ? 'RPE ' + esc(s.rpe) : '', rirOf(x, n) != null && rirOf(x, n) !== '' ? 'RIR ' + esc(rirOf(x, n)) : '', esc(s.note), s.t && s.at == null ? new Date(s.t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '', ...stamps(sets, n)].filter(Boolean).join(' · ')}${s.pr ? ' <span class="pr">New best</span>' : ''}</span></button></li>`).join('')}</ol>` : ''}
+  ${on && !/jump/i.test(name) ? bestLine(name, e, x, la) : ''}
+  ${on ? '' : unsaved(i)}${sets.length ? `<ol class="sets">${sets.map((s, n) => `<li><button data-act="edit" data-v="${i}" data-n="${n}" aria-pressed="${!!(on && v.form && v.form.edit === n)}" aria-label="Set ${n + 1}, change"><span class="n">${n + 1}</span><span class="num">${i > L.PART && s.w === 0 ? `BW × ${s.r}` : setText(s)}</span><span class="x">${[s.rpe != null && s.rpe !== '' ? 'RPE ' + esc(s.rpe) : '', rirOf(x, n) != null && rirOf(x, n) !== '' ? 'RIR ' + esc(rirOf(x, n)) : '', esc(s.note), s.t && s.at == null ? new Date(s.t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '', ...stamps(sets, n)].filter(Boolean).join(' · ')}${s.pr ? ' <span class="pr">New best</span>' : ''}</span></button></li>`).join('')}</ol>` : ''}
   ${x ? ask(x, i) : ''}`;
 }
 function unsaved(i) {
@@ -633,8 +664,8 @@ function cardForm(i) {
   const ed = f.edit != null, step = (id, lab, val, mode, by) => `<label for="${id}">${lab}<div class="step"><button type="button" data-act="step" data-f="${id}" data-by="${-by}" aria-label="Less">−</button><input id="${id}" inputmode="${mode}" autocomplete="off" value="${esc(val)}" enterkeyhint="done"><button type="button" data-act="step" data-f="${id}" data-by="${by}" aria-label="More">+</button></div></label>`;
   const z = x && !ed ? x.sets[x.sets.length - 1] : null;
   return `${timeBar(i, e, x)}<form data-v="${i}"><div class="two">${step('fw', e.plus && !(x && x.swap) ? 'Added kg' : 'Weight, kg', f.w, 'decimal', 2.5)}${step('fr', 'Reps', f.r, 'numeric', 1)}<div class="duo"><label for="fp">RPE<input class="in" id="fp" inputmode="decimal" autocomplete="off" value="${esc(f.p)}"></label><label for="fi">RIR<input class="in" id="fi" inputmode="decimal" autocomplete="off" value="${esc(f.i)}"></label></div><label for="fn">Note<input class="in" id="fn" autocomplete="off" value="${esc(f.n)}"></label></div>
-  <p class="err" id="ferr" hidden></p><button class="go">${ed ? `Save change to set ${f.edit + 1}` : `Save set ${(x ? x.sets.length : 0) + 1}`}</button>${z && z.w != null && z.r ? `<button type="button" class="again" data-act="again" data-v="${i}">Same again: ${setText(z)}</button>` : ''}${ed ? `<div class="row"><button type="button" class="link" data-act="del" data-v="${i}">Delete set ${f.edit + 1}</button><button type="button" class="link" data-act="cancel" data-v="${i}">Cancel</button></div>` : ''}</form>
-  <div class="row"><button class="link" data-act="swap" data-v="${i}">Swap exercise</button><button class="link" data-act="desc" data-v="${i}">Edit description</button>${L.target(e) && !(x && x.swap) ? `<button class="link" data-act="tgt" data-v="${i}">Change sets and reps</button>` : ''}<button class="link" data-act="one" data-v="${esc(x && x.swap || e.n)}">Best lifts and history</button><span class="${st[0]}" id="st${i}">${st[1]}</span></div>${v.swap != null ? picker(i) : ''}${v.desc != null ? describe(i) : ''}${v.tgt != null ? aimBox(i) : ''}`;
+  <p class="err" id="ferr" hidden></p><button class="go">${ed ? `Save change to set ${f.edit + 1}` : `Save set ${(x ? x.sets.length : 0) + 1}`}</button>${z && z.w != null && z.r ? `<button type="button" class="again" data-act="again" data-v="${i}">Same again: ${i > L.PART && z.w === 0 ? `BW × ${z.r}` : setText(z)}</button>` : ''}${ed ? `<div class="row"><button type="button" class="link" data-act="del" data-v="${i}">Delete set ${f.edit + 1}</button><button type="button" class="link" data-act="cancel" data-v="${i}">Cancel</button></div>` : ''}</form>
+  <div class="row"><button class="link" data-act="swap" data-v="${i}">Swap exercise</button>${e.mate ? `<button class="link" data-act="unsup" data-v="${i}">Remove superset</button>` : `<button class="link" data-act="sup" data-v="${i}">Superset</button>`}<button class="link" data-act="desc" data-v="${i}">${descOf(e, x) ? 'Edit' : 'Add'} description</button>${L.target(e) && !(x && x.swap) ? `<button class="link" data-act="tgt" data-v="${i}">Change sets and reps</button>` : ''}<button class="link" data-act="one" data-v="${esc(x && x.swap || e.n)}">Best lifts and history</button><span class="${st[0]}" id="st${i}">${st[1]}</span></div>${v.swap != null ? picker(i) : ''}${v.desc != null ? describe(i) : ''}${v.tgt != null ? aimBox(i) : ''}${v.sup != null ? supBox(i) : ''}`;
 }
 function aimBox(i) {                    // other sets and reps, for this day only
   const e = plan()[i - 1], f = (id, lab, val) => `<label for="${id}">${lab}<input class="in" id="${id}" inputmode="numeric" autocomplete="off" value="${esc(val)}"></label>`, g = e.m === 'Giant Set';
@@ -646,7 +677,18 @@ function describe(i) {
 }
 function picker(i) {
   const e = plan()[i - 1], x = logs[ids(i)];
-  return `<div class="pick"><label for="sw">${drill() ? `Change ${esc(e.n)}, week ${v.week} only` : `Swap ${esc(e.n)} for this day only`}<input class="in" id="sw" autocomplete="off" placeholder="Search or type any exercise" value="${esc(v.swap)}"></label><ul id="swl">${options(i)}</ul>${x && x.swap ? `<button class="link" data-act="unswap" data-v="${i}">Go back to ${esc(drill() ? e.base : e.n)}</button>` : ''} <button class="link" data-act="noswap" data-v="${i}">Close</button></div>`;
+  return `<div class="pick"><label for="sw">${drill() ? `Change ${esc(e.n)}, week ${v.week} only` : `Swap ${esc(e.sh || e.n)} for this day only`}<input class="in" id="sw" autocomplete="off" placeholder="Search or type any exercise" value="${esc(v.swap)}"></label><ul id="swl">${options(i)}</ul>${x && x.swap ? `<button class="link" data-act="unswap" data-v="${i}">Go back to ${esc(drill() ? e.base : e.sh || e.n)}</button>` : ''} <button class="link" data-act="noswap" data-v="${i}">Close</button></div>`;
+}
+function supBox(i) {                    // superset with another exercise of this day, or with any other one
+  const e = plan()[i - 1];
+  return `<div class="pick"><label for="sw">Superset ${esc(e.sh || e.n)} with<input class="in" id="sw" autocomplete="off" placeholder="Search or type any exercise" value="${esc(v.sup)}"></label><ul id="swl">${supOptions(i)}</ul><p class="p">It stays for the next weeks too, until you remove it.</p><button class="link" data-act="nosup" data-v="${i}">Close</button></div>`;
+}
+function supOptions(i) {
+  const q = L.key(v.sup), pl = plan(), seen = new Set([L.key(pl[i - 1].n)]), li = (n, e, t) => `<li><button type="button" data-act="suppick" data-v="${i}" data-n="${esc(n)}" data-e="${e}">${t || esc(n)}${e ? '<small class="d">In this workout</small>' : ''}</button></li>`;
+  const day = pl.map((e, j) => [e, j + 1]).filter(([e, j]) => j <= L.PART && j !== i && !e.cut && !e.mate && !(logs[ids(j)] || {}).swap).map(([e, j]) => { seen.add(L.key(e.n)); return L.key(e.n).includes(q) ? li(e.n, j) : ''; });
+  if (!q) return day.join('');
+  const all = []; for (const [, l] of P.base) for (const n of l) if (!seen.has(L.key(n)) && L.key(n).includes(q)) { seen.add(L.key(n)); all.push(n); }
+  return day.join('') + all.slice(0, 70).map(n => li(n, '')).join('') + (seen.has(q) ? '' : li(v.sup.trim(), '', `Use “${esc(v.sup.trim())}”`));
 }
 function options(i) {
   const e = i ? plan()[i - 1] : { n: '', c: v.day === 'T' ? 'Anaerobic Conditioning' : 'Acceleration' }, text = i ? v.swap : v.add, q = L.key(text), seen = new Set([L.key(e.n)]), out = [], d = drill();
@@ -666,22 +708,23 @@ const sumGo = b => `<button class="sumgo" data-b="${b}" data-act="block" data-v=
 const one = n => n == null ? '–' : (Math.round(n * 10) / 10).toLocaleString('en-US', { minimumFractionDigits: 1 });
 function paintBlock() {
   const s = L.summary(P, logs, v.block); let day = '';
-  const row = (x, body, right, foot) => { const h = x.d !== day ? `<h2>${SHORT[x.d]} · ${esc(title(x.d))}</h2>` : ''; day = x.d; return `${h}<button class="ex" data-act="one" data-v="${esc(x.n)}"><span class="h"><b>${esc(x.n)}</b>${right}</span><span class="wk">${body}</span>${foot}</button>`; };
+  const row = (x, body, right, foot) => { const h = x.d !== day ? `<h2>${SHORT[x.d]} · ${esc(title(x.d))}</h2>` : ''; day = x.d; return `${h}<button class="ex" data-act="one" data-v="${esc(x.n)}"><span class="h"><b>${esc(nm(x.n))}</b>${right}</span><span class="wk">${body}</span>${foot}</button>`; };
   $('main').innerHTML = `<div class="list"><div class="sum"><span><span class="num">${s.days} / 20</span>workouts</span><span><span class="num">${s.reps.toLocaleString('en-US')}</span>reps</span><span><span class="num">${L.kg(Math.round(s.kg))}</span>kg lifted</span></div>
   <p class="p">Estimated max each week, your best of the block, and total kg. Same as in your sheet.</p>
   ${s.rows.map(x => row(x, x.weeks.map((w, i) => `<span class="${w !== null && w === x.best ? 'best' : ''}"><small>Week ${s.ws[i]}</small>${one(w)}</span>`).join(''), x.best === null ? '' : `<span class="num">${one(x.best)} kg</span>`, x.kg || x.reps ? `<span class="d">${L.kg(Math.round(x.kg))} kg in total · ${x.reps} reps${x.plus ? ' · added weight only' : ''}</span>` : '<span class="d">Nothing logged yet</span>')).join('')}
   ${s.drills.map(x => row(x, x.weeks.map((w, i) => `<span><small>Week ${s.ws[i]}</small>${esc(w || '–')}</span>`).join(''), '', '')).join('')}</div>`;
 }
 function paintDay() {
-  $('main').innerHTML = plan().map((e, i) => drill() && e.cut ? '' : `<section class="card" id="c${i + 1}"><div id="a${i + 1}">${cardTop(i + 1)}</div><div id="f${i + 1}">${cardForm(i + 1)}</div></section>`).join('') + dayTools() + (v.week % 4 === 0 ? sumGo(L.blockOf(v.week)) : '');
+  const pl = plan(), box = i => `<div id="a${i}">${cardTop(i)}</div><div id="f${i}">${cardForm(i)}</div>`;
+  $('main').innerHTML = L.groups(pl).map(([i, j]) => drill() && pl[i - 1].cut ? '' : `<section class="card${j ? ' sup' : ''}" id="c${i}">${j ? '<span class="both">Superset</span>' : ''}${box(i)}${j ? `<div class="with" id="c${j}">${box(j)}</div>` : ''}</section>`).join('') + dayTools() + (v.week % 4 === 0 ? sumGo(L.blockOf(v.week)) : '');
 }
 const strengthKey = d => d !== 'T' && d !== 'S';
 const allRow = (w, d) => { const s = L.status(P, logs, w, d), now = L.today(start, Date.now()), isNow = now.week === w && now.day === d, day = s.date || (s.old ? '' : L.planned(start, w, d)); if (!s.of && strengthKey(d)) return '';
-  return `<button class="w" data-act="workout" data-w="${w}" data-v="${d}"><b>${SHORT[d]}${day ? ' ' + nice(day) : ''} · ${esc(title(d))}${isNow ? ' · today' : ''}</b><span class="tag ${s.state}">${s.state === 'done' ? 'Done' : s.state === 'half' ? `Half done, ${s.n} of ${s.of}` : s.of ? 'Not done' : 'Nothing planned'}</span><span class="d">${esc((s.names.length ? s.names : L.plan(P, w, d, logs).filter(e => !e.cut).map(e => e.n)).join(', '))}</span><span class="d">${s.kg ? `${s.reps} reps<br>${L.kg(Math.round(s.kg))} kg` : ''}</span></button>`; };
+  return `<button class="w" data-act="workout" data-w="${w}" data-v="${d}"><b>${SHORT[d]}${day ? ' ' + nice(day) : ''} · ${esc(title(d))}${isNow ? ' · today' : ''}</b><span class="tag ${s.state}">${s.state === 'done' ? 'Done' : s.state === 'half' ? `Half done, ${s.n} of ${s.of}` : s.of ? 'Not done' : 'Nothing planned'}</span><span class="d">${esc((s.names.length ? s.names : L.plan(P, w, d, logs).filter(e => !e.cut).map(e => e.sh || e.n)).join(', '))}</span><span class="d">${s.kg ? `${s.reps} reps<br>${L.kg(Math.round(s.kg))} kg` : ''}</span></button>`; };
 function names() { const m = new Map(); const add = n => { if (n && n !== '—' && !m.has(L.key(n))) m.set(L.key(n), n); }; Object.values(logs).filter(x => !x.hidden && (x.sets.length || x.result || x.swap || x.added)).forEach(x => add(x.swap || x.name)); P.weeks.flat().forEach(d => d.ex.forEach(e => add(e.n))); ['T', 'S'].forEach(k => P.extra[k].flat().forEach(e => e && add(e.n))); return [...m.values()].map(n => [n, L.history(logs, n).length]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])); }
 function allList() {
   const q = L.key(v.q);
-  if (q) { const f = names().filter(([n]) => L.key(n).includes(q)); return f.length ? f.map(([n, c]) => `<button class="w" data-act="one" data-v="${esc(n)}"><b>${esc(n)}</b><span class="d">${c ? `${c} ${c === 1 ? 'time' : 'times'}` : 'not yet'}</span></button>`).join('') : '<p>No exercise with that name.</p>'; }
+  if (q) { const f = names().filter(([n]) => L.key(n).includes(q)); return f.length ? f.map(([n, c]) => `<button class="w" data-act="one" data-v="${esc(n)}"><b>${esc(nm(n))}</b><span class="d">${c ? `${c} ${c === 1 ? 'time' : 'times'}` : 'not yet'}</span></button>`).join('') : '<p>No exercise with that name.</p>'; }
   const now = L.today(start, Date.now()).week, lastW = Math.max(now, ...Object.values(logs).filter(x => x.sets.length || x.result).map(x => x.week)), wk = w => L.DAYS.map(d => allRow(w, d)).join('');
   let h = ''; for (let w = lastW; w > 0; w--) { const b = L.blockOf(w); if (w === lastW || w % 4 === 0) h += `${w === lastW ? '' : '</div>'}<div data-b="${b}">${sumGo(b)}`; h += `<h2>Week ${w}${w === now ? ', now' : ''}</h2>${wk(w)}`; }
   h += '</div>';
@@ -701,7 +744,7 @@ function bestList() {
   const id = n => { const x = L.lift(bank, n); return x ? x.n : L.key(n); };
   const est = n => { const m = L.max1(bank, logs, n, store.get('bw')); return !m || m.ask ? '' : `<span class="d" style="grid-column:1/-1;text-align:left">${m.r === 1 ? `1RM <b>${m.added ? '+' : ''}${one(m.kg)} kg</b>, real single` : `Est. 1RM <b>${m.added ? '+' : ''}${one(m.kg)} kg</b> from ${from(m)}`}</span>`; };
   const row = n => { const b = L.best(bank, logs, n), k = Object.keys(b).map(Number); if (!k.length) return ''; const pick = [1, 3, 5, 8].filter(r => b[r] != null), few = (pick.length > 1 ? pick : k.slice(0, 4));
-    return `<button class="w" data-act="one" data-v="${esc(n)}"><b>${esc(n)}</b><span></span><span class="d" style="grid-column:1/-1;text-align:left">${few.map(r => `${r} × <b>${b[r] === 0 ? 'BW' : L.kg(b[r])}</b>`).join(' &nbsp; ')}</span>${est(n)}</button>`; };
+    return `<button class="w" data-act="one" data-v="${esc(n)}"><b>${esc(nm(n))}</b><span></span><span class="d" style="grid-column:1/-1;text-align:left">${few.map(r => `${r} × <b>${b[r] === 0 ? 'BW' : L.kg(b[r])}</b>`).join(' &nbsp; ')}</span>${est(n)}</button>`; };
   const add = (head, list) => { const h = list.map(([n, words]) => { const k = id(n); if (seen.has(k) || q && ![n, ...words].some(z => L.key(z).includes(q))) return ''; const r = row(n); if (r) seen.add(k); return r; }).join(''); if (h) out.push(`<h2>${head}</h2>${h}`); };
   const words = n => { const x = L.lift(bank, n); return x ? [x.n, ...x.a] : []; }, week = w => P.weeks[w - 1].flatMap(d => d.ex).filter(e => !e.cut && e.n !== '—').map(e => [e.n, words(e.n)]);
   add('This week', week(now)); add('Rest of your program', P.weeks.flatMap((_, i) => week(i + 1)));
@@ -781,21 +824,30 @@ function paintAll() {      // data changed: never touches a field someone is typ
   if (v.tab === 'all') { const y = [...document.querySelectorAll('details')].map(d => d.open); $('ql').innerHTML = allList(); document.querySelectorAll('details').forEach((d, i) => d.open = !!y[i]); return; }
   plan().forEach((e, i) => { const a = $('a' + (i + 1)); if (a) a.innerHTML = cardTop(i + 1); const x = logs[ids(i + 1)], s = $('st' + (i + 1)); if (s && x) { const [c, t] = state(x); s.className = c; s.textContent = t; } });
 }
-const drawForm = i => { if (here && here.k === spot()) here.active = v.active; const a = $('a' + i); if (a) { a.innerHTML = cardTop(i); $('f' + i).innerHTML = cardForm(i); } hot(); };
+const drawForm = i => { if (v.swap != null || v.desc != null || v.tgt != null) v.sup = null; if (here && here.k === spot()) here.active = v.active; const a = $('a' + i); if (a) { a.innerHTML = cardTop(i); $('f' + i).innerHTML = cardForm(i); } hot(); };
 
 // ---------- actions
 const blank = i => { const d = drafts[ids(i)], c = clean(i); return d ? Object.fromEntries(Object.keys(c).map(k => [k, d[k] ?? c[k]])) : c; };   // what you typed before, or an empty form
-const clean = i => { const x = logs[ids(i)]; if (drill()) return { r: x ? x.result || '' : '', n: x ? x.note || '' : '' }; const s = x && x.sets[x.sets.length - 1], g = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = L.last(P, logs, v.week, +v.day, i, x && x.swap || plan()[i - 1].n); const w = s && s.w != null ? s.w : g ? g.kg : la && L.top(la.sets) ? L.top(la.sets) : ''; return { w: String(w), r: '', p: '', i: '', n: '', edit: null }; };
-function activate(i) { v.active = i; v.swap = null; v.desc = v.tgt = null; v.add = null; v.form = i ? blank(i) : null; }
-function first() { const ex = plan(), i = ex.findIndex((e, n) => { const x = logs[ids(n + 1)]; return !e.cut && !(x && (x.result || x.sets.length && (() => { const t = L.target(e); return x.swap || !t || L.count(e, x.sets).full; })())); }); return i + 1; }
-function goDay(w, d, act) { v.week = w; v.day = d; v.tab = 'log'; activate(act ? first() : 0); paint(); scrollTo(0, 0); if (act && v.active > 1) $('c' + v.active).scrollIntoView({ block: 'start' }); }
-const docFor = i => clone(logs[ids(i)] || { week: v.week, day: v.day, ex: i, name: plan()[i - 1].base || plan()[i - 1].n, swap: '', date: '', sets: [], synced: '', updated: 0 });
+const clean = i => { const x = logs[ids(i)]; if (drill()) return { r: x ? x.result || '' : '', n: x ? x.note || '' : '' }; const s = x && x.sets[x.sets.length - 1], g = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = L.last(P, logs, v.week, +v.day, i, x && x.swap || plan()[i - 1].n); const e = plan()[i - 1], jump = i > L.PART && /jump/i.test(x && x.swap || e.n), w = s && s.w != null ? s.w : g ? g.kg : la && L.top(la.sets) ? L.top(la.sets) : jump ? 0 : ''; return { w: String(w), r: jump && !(x && x.swap) && L.target(e) ? String(e.b) : '', p: '', i: '', n: '', edit: null }; };
+function activate(i) { v.active = i; v.swap = v.sup = null; v.desc = v.tgt = null; v.add = null; v.form = i ? blank(i) : null; }
+const isDone = (e, x) => !!x && !!(x.result || x.sets.length && (x.swap && !e.mate || (e.sn ? x.sets.length >= e.sn : !L.target(e) || L.count(e, x.sets).full)));
+// in a superset: whose set is next? The second one catches up with the first, then the first again.
+const nextIn = ([i, j]) => { const n = k => (logs[ids(k)] || { sets: [] }).sets.length, pl = plan(), k = n(j) < n(i) ? j : i, o = k === i ? j : i; return isDone(pl[k - 1], logs[ids(k)]) && !isDone(pl[o - 1], logs[ids(o)]) ? o : k; };
+function first() { const pl = plan(), g = L.groups(pl).find(g => g.some(i => !pl[i - 1].cut && !isDone(pl[i - 1], logs[ids(i)]))); return !g ? 0 : g[1] ? nextIn(g) : g[0]; }
+let hopAt = 0; function hop(i) {          // a new set is saved: open the other exercise of the superset when it is its turn
+  const e = plan()[i - 1]; if (!e.mate) return drawForm(i);
+  const to = nextIn(e.second ? [e.mate, i] : [i, e.mate]); if (to === i) return drawForm(i);
+  activate(to); drawForm(i); drawForm(to); hopAt = Date.now(); $('a' + to).scrollIntoView({ block: 'start' });
+}
+function goDay(w, d, act) { v.week = w; v.day = d; v.tab = 'log'; activate(act ? first() : 0); paint(); scrollTo(0, 0); if (act && v.active > 1 && $('c' + v.active)) $('c' + v.active).scrollIntoView({ block: 'start' }); }
+const docFor = i => { const x = docFor0(i); if (i > L.PART && !drill() && !x.sets.length) x.name = plan()[i - 1].n; return x; };
+const docFor0 = i => clone(logs[ids(i)] || { week: v.week, day: v.day, ex: i, name: plan()[i - 1].base || plan()[i - 1].n, swap: '', date: '', sets: [], synced: '', updated: 0 });
 const stamp = x => { if (!x.date && !x.imported) x.date = L.ymd(Date.now()); };
 const fail = t => { const e = $('ferr'); e.textContent = t; e.hidden = false; };
 // heavier than every set of that many reps or more (old sheets and this log)? gives the old best, or null
 const beaten = (x, s, n) => { if (!bank.length || s.w == null) return null; const rest = { ...logs, [key(x)]: { ...x, sets: x.sets.filter((_, j) => j !== n) } }, b = L.toBeat(bank, rest, x.swap || x.name, s.r); return b !== null && s.w > b ? b : null; };
 function putSet(i, x, s, n) {           // n: the set being changed, none for a new one. Returns the old best when this beats it.
-  const k = key(x), t = timerOf(k), old = n != null ? x.sets[n] : null, at = n != null ? x.sets[n].at : t ? Math.round((Date.now() - t.t0) / 1000) : null, b = beaten(x, s, n ?? -1);
+  const k = key(x), t = timerOf(timeKey(i)), old = n != null ? x.sets[n] : null, at = n != null ? x.sets[n].at : t ? Math.round((Date.now() - t.t0) / 1000) : null, b = beaten(x, s, n ?? -1);
   if (old) s.u = Date.now(); else while (x.sets.some(z => z.t === s.t) || (x.gone || []).includes(s.t)) s.t++;
   if (at != null) s.at = at; if (b !== null) s.pr = true;
   if (n != null) x.sets[n] = s; else { if (x.imported && !x.sets.length) x.imported = false; x.sets.push(s); if (x.sets.length === 1) x.date = ''; stamp(x); }
@@ -807,7 +859,7 @@ const where0 = (x, f) => f.edit == null ? -1 : f.et ? x.sets.findIndex(s => s.t 
 function later(k, fn) { const x = clone(logs[k]); fn(x); x.kept = false; delete asks[k]; save(x); if (v.tab === 'log' && v.active && ids(v.active) === k) { if (v.form?.edit != null) v.form = blank(v.active); drawForm(v.active); } }
 const drop = (x, n) => { const s = x.sets[n]; x.sets.splice(n, 1); if (x.rir) x.rir.splice(n, 1); if (s.t) x.gone = [...(x.gone || []), s.t]; if (!x.sets.length) x.date = ''; };
 document.addEventListener('submit', ev => {
-  ev.preventDefault(); const i = +ev.target.dataset.v, x = docFor(i);
+  ev.preventDefault(); if (Date.now() - hopAt < 500) return; const i = +ev.target.dataset.v, x = docFor(i);   // a double tap must not save a set of the other exercise
   if (drill()) { if (!x.result && !x.imported) x.date = ''; x.result = v.form.r.trim() || 'done'; x.note = v.form.n.trim(); stamp(x); putDraft(ids(i)); v.form = { r: x.result, n: x.note }; save(x); drawForm(i); document.activeElement.blur(); return toast('Saved'); }
   const f = v.form, w = L.num(f.w), r = L.num(f.r), p = L.num(f.p), q = L.num(f.i), n0 = where0(x, f), old = n0 < 0 ? null : x.sets[n0];
   if (w === null || isNaN(w) || w > 700) return fail('Check the weight. Type 0 for bodyweight.');
@@ -816,7 +868,7 @@ document.addEventListener('submit', ev => {
   if (f.i.trim() && !(old && String(rirOf(x, n0)) === f.i.trim()) && (isNaN(q) || q < 0 || q > 10)) return fail('RIR goes from 0 to 10.');
   const s = { w, r, rpe: p === null ? null : isNaN(p) ? f.p.trim() : p, rir: q === null ? null : isNaN(q) ? f.i.trim() : q, note: f.n.trim(), t: old ? old.t : Date.now() };
   const pr = putSet(i, x, s, old ? n0 : null); putDraft(draftKey(f)); $('toast').hidden = true; if (pr && !(old && old.pr && old.w === s.w && old.r === s.r)) toast(pr);
-  v.form = blank(i); drawForm(i); document.activeElement.blur(); if (sheet === 'new') connect();
+  document.activeElement.blur(); v.form = blank(i); old ? drawForm(i) : hop(i); if (sheet === 'new') connect();
 });
 document.addEventListener('input', ev => {
   const m = { fw: 'w', fr: 'r', fp: 'p', fi: 'i', fn: 'n' }[ev.target.id];
@@ -826,9 +878,11 @@ document.addEventListener('input', ev => {
   if (ev.target.id === 'q2') { v.q2 = ev.target.value; $('bl').innerHTML = bestList(); }
   if (v.tgt && (ev.target.id === 'ta' || ev.target.id === 'tb')) { v.tgt[ev.target.id[1]] = ev.target.value; $('terr').hidden = true; }
   if (ev.target.id === 'ds') v.desc = ev.target.value;
-  if (ev.target.id === 'sw') { const a = v.add != null; v[a ? 'add' : 'swap'] = ev.target.value; $('swl').innerHTML = options(a ? 0 : v.active); }
+  if (ev.target.id === 'sw') { const a = v.add != null, u = v.sup != null; v[a ? 'add' : u ? 'sup' : 'swap'] = ev.target.value; $('swl').innerHTML = u ? supOptions(v.active) : options(a ? 0 : v.active); }
   hot();
 });
+// ss on the first exercise of the pair; the old choice comes back with Undo
+const setSup = (i, ss, text) => { const x = docFor(i), had = x.ss; x.ss = ss; save(x); paint(); toast(text, () => { const c = clone(logs[key(x)]); if (had === undefined) delete c.ss; else c.ss = had; save(c); activate(0); paint(); }, 'Undo'); };
 const setSwap = (i, n) => { const x = docFor(i); x.swap = L.key(n) === L.key(x.name) ? '' : n; x.kept = false; delete asks[key(x)]; v.swap = null; putDraft(ids(i)); putDraft(ids(i) + '/e'); save(x); v.form = blank(i); drawForm(i); };
 const setTgt = (i, t) => { const x = docFor(i); x.tgt = t; x.kept = false; tgtAsked = false; delete asks[key(x)]; v.tgt = null; save(x); drawForm(i); toast(t ? `This day: ${L.aim(plan()[i - 1])}` : 'The plan is back'); };
 const setDesc = (i, t) => { const x = docFor(i), p = plan()[i - 1].p || ''; x.desc = t === p.trim() ? '' : t; v.desc = v.tgt = null; save(x); drawForm(i); toast(x.desc ? 'Description saved' : p ? 'Program text is back' : 'Description removed'); };
@@ -849,10 +903,10 @@ const ACT = {
   thisweek: async () => { const s = L.startFor(v.week, Date.now()); try { await db.doc('settings/app').set({ start: s }); start = s; toast(`Week ${v.week} is now your current week`); } catch (e) { toast("Couldn't save that. Try again."); } paint(); },
   open: b => { const i = +b.v, was = v.active; activate(was === i ? 0 : i); if (was) drawForm(was); drawForm(i); },
   edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n], q = rirOf(logs[ids(i)], +b.n); v.active = i; v.swap = null; v.desc = v.tgt = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', i: q ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); { const d = drafts[ids(i) + '/e'], was = { ...v.form }; if (d && (s.t ? d.et === s.t : d.edit === +b.n)) for (const k of ['w', 'r', 'p', 'i', 'n']) v.form[k] = d[k]; v.form.et = s.t || 0; v.form.was = was; } if (was && was !== i) drawForm(was); drawForm(i); },
-  again: b => { const i = +b.v, x = docFor(i), z = x.sets[x.sets.length - 1]; if (!z || Date.now() - z.t < 1500) return;   // a double tap saves once
-    const pr = putSet(i, x, { w: z.w, r: z.r, rpe: null, rir: null, note: '', t: Date.now() }), mine = x.sets[x.sets.length - 1].t; drawForm(i); if (sheet === 'new') connect();
-    toast(pr || `Set ${x.sets.length} saved: ${setText(z)}`, () => later(key(x), c => { const n = c.sets.findIndex(s => s.t === mine); if (n >= 0) drop(c, n); }), 'Undo'); },
-  start: b => { store.set('timer', { k: ids(+b.v), t0: Date.now() }); drawForm(+b.v); },
+  again: b => { const i = +b.v, x = docFor(i), z = x.sets[x.sets.length - 1]; if (!z || Date.now() - z.t < 1500 || Date.now() - hopAt < 500) return;   // a double tap saves once
+    const pr = putSet(i, x, { w: z.w, r: z.r, rpe: null, rir: null, note: '', t: Date.now() }), mine = x.sets[x.sets.length - 1].t; hop(i); if (sheet === 'new') connect();
+    toast(pr || `${plan()[i - 1].mate ? (x.swap || nm(x.name)) + ', set' : 'Set'} ${x.sets.length} saved: ${i > L.PART && z.w === 0 ? `BW × ${z.r}` : setText(z)}`, () => later(key(x), c => { const n = c.sets.findIndex(s => s.t === mine); if (n >= 0) drop(c, n); }), 'Undo'); },
+  start: b => { store.set('timer', { k: timeKey(+b.v), t0: Date.now() }); drawForm(+b.v); },
   stop: b => { const i = +b.v, t = store.get('timer'), k = ids(i); store.set('timer', null); drawForm(i); toast('Timer stopped', () => { store.set('timer', t); if (v.active === i && ids(i) === k) drawForm(i); }, 'Undo'); },
   pt: b => { v.pt = +b.n; $('tr').innerHTML = trendBox(); },
   tgt: b => { const i = +b.v, e = plan()[i - 1], open = v.tgt != null; v.swap = null; v.desc = null; v.tgt = open ? null : { a: String(e.a ?? ''), b: String(e.b ?? '') }; drawForm(i); }, notgt: b => { v.tgt = null; drawForm(+b.v); },
@@ -866,6 +920,13 @@ const ACT = {
     toast('Set deleted', () => later(key(x), c => { if (s.t && c.sets.some(z => z.t === s.t)) return; const at = Math.min(n, c.sets.length); c.sets.splice(at, 0, s); if (c.rir) c.rir.splice(at, 0, rir); c.gone = (c.gone || []).filter(t => t !== s.t); c.date = c.date || date; }), 'Undo'); },
   step: b => { const f = $(b.f), m = b.f === 'fw' ? 'w' : 'r', e = plan()[v.active - 1], n = L.num(f.value), t = L.target(e), s = (logs[ids(v.active)] || { sets: [] }).sets, z = s[s.length - 1]; let y = n === null || isNaN(n) ? (m === 'r' ? (z ? z.r : t && t.reps || 5) : 20) : n + +b.by; y = Math.max(m === 'r' ? 1 : 0, y); f.value = v.form[m] = String(Math.round(y * 100) / 100); keepDraft(); hot(); },
   swap: b => { v.swap = v.swap == null ? '' : null; v.desc = v.tgt = null; drawForm(+b.v); }, noswap: b => { v.swap = null; drawForm(+b.v); },
+  sup: b => { v.sup = v.sup == null ? '' : null; v.swap = v.desc = v.tgt = null; drawForm(+b.v); }, nosup: b => { v.sup = null; drawForm(+b.v); },
+  suppick: b => { let i = +b.v, j = +b.e || 0, n = b.n, old = logs[ids(i + L.PART)]; if (j && j < i) { [i, j] = [j, i]; n = plan()[j - 1].n; }   // kept on the one that comes first
+    if (!j && old && !old.sets.length && (old.swap || old.desc || old.tgt)) { old = clone(old); old.swap = old.desc = ''; old.tgt = null; save(old); }
+    activate(i); setSup(i, j ? { n, e: j } : { n }, `Superset with ${n}`); },
+  unsup: b => { const e = plan()[b.v - 1], i = e.second ? e.mate : +b.v, j = e.second ? +b.v : e.mate, z = logs[ids(j)];
+    if (j > L.PART && z && z.sets.length) return toast(`${z.swap || z.name} has sets here. Delete them first.`);
+    putDraft(ids(j)); activate(i); setSup(i, 0, 'Superset removed'); },
   pick: b => { if (!drill()) return setSwap(+b.v, b.n); const x = docFor(+b.v); if (x.added) { x.name = b.n; x.swap = ''; } else x.swap = L.key(b.n) === L.key(x.name) ? '' : b.n; x.desc = b.d || ''; change([x], `Changed to ${b.n}`, () => { v.swap = null; }); },
   unswap: b => { if (!drill()) return setSwap(+b.v, plan()[b.v - 1].n); const x = docFor(+b.v); x.swap = x.desc = ''; change([x], `${x.name} is back`, () => { v.swap = null; }); },
   desc: b => { const i = +b.v; v.desc = v.desc == null ? descOf(plan()[i - 1], logs[ids(i)]) : null; v.swap = null; drawForm(i); }, nodesc: b => { v.desc = v.tgt = null; drawForm(+b.v); },
@@ -889,7 +950,7 @@ async function boot(d) {
   window.claude?.use?.('mcp').then(m => { mcp = m; ready = true; if (loaded) sendSheet(); }, () => { ready = true; });
   db = window.claude?.use ? await window.claude.use('db').catch(() => null) : null;
   if (!db) { ready = true; return paintNotes(); }
-  const place = () => { if (placed || !loaded) return; placed = true; if (back) { v = back; paint(); } else { const n = L.today(start, Date.now()); goDay(n.week, n.day, true); const d = plan().findIndex((_, q) => drafts[ids(q + 1)]) + 1; if (d && d !== v.active) { activate(d); paint(); $('c' + d).scrollIntoView({ block: 'start' }); } } flush(); };
+  const place = () => { if (placed || !loaded) return; placed = true; if (back) { v = back; paint(); } else { const n = L.today(start, Date.now()); goDay(n.week, n.day, true); const d = plan().findIndex((_, q) => !_.cut && drafts[ids(q + 1)]) + 1; if (d && d !== v.active) { activate(d); paint(); $('c' + d).scrollIntoView({ block: 'start' }); } } flush(); };
   let gotS = false, gotL = false; const both = () => { if (gotS && gotL && !loaded) { loaded = true; place(); } };
   db.doc('settings/app').onSnapshot(s => { const x = s.data(); if (x && x.start) start = x.start; if (!s.metadata.fromCache) gotS = true; both(); if (placed) paintAll(); }, () => { gotS = true; both(); });
   db.doc('bank/lifts').onSnapshot(s => { const x = s.data(); if (x && x.x) { bank = x.x; if (placed) paintAll(); } }, () => {});
