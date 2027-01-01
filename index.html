@@ -287,11 +287,11 @@ const Logic = (() => {
   const block = (w, d, e) => `'Week ${w}'!${col(COL[e - 1])}${ROW[d - 1]}:${col(COL[e - 1] + 5)}${ROW[d - 1] + 17}`;
   const span = (w, d, e, a, b) => `'Week ${w}'!${col(COL[e - 1] + 1)}${ROW[d - 1] + 6 + a}:${col(COL[e - 1] + 5)}${ROW[d - 1] + 6 + b}`;
   const cell = v => v === null || v === undefined ? '' : v;
-  const rows = doc => {                    // 12 rows of [weight, reps, RPE, note]
+  const rows = doc => {                    // 12 rows of [weight, reps, RPE, note, RIR]
     const out = doc.sets.slice(0, MAXROWS).map(s => doc.swap
-      ? ['', '', '', `Swapped: ${doc.swap} ${s.w == null ? '' : kg(s.w) + ' kg × '}${cell(s.r)}${s.rpe != null && s.rpe !== '' ? ', RPE ' + s.rpe : ''}${s.rir != null && s.rir !== '' ? ', RIR ' + s.rir : ''}${s.note ? '. ' + s.note : ''}`]
-      : [cell(s.w), cell(s.r), cell(s.rpe), s.note || '']);
-    while (out.length < MAXROWS) out.push(['', '', '', '']);
+      ? ['', '', '', `Swapped: ${doc.swap} ${s.w == null ? '' : kg(s.w) + ' kg × '}${cell(s.r)}${s.rpe != null && s.rpe !== '' ? ', RPE ' + s.rpe : ''}${s.rir != null && s.rir !== '' ? ', RIR ' + s.rir : ''}${s.note ? '. ' + s.note : ''}`, '']
+      : [cell(s.w), cell(s.r), cell(s.rpe), s.note || '', cell(s.rir)]);
+    while (out.length < MAXROWS) out.push(['', '', '', '', '']);
     return out;
   };
   const same = (a, b) => {
@@ -301,7 +301,7 @@ const Logic = (() => {
     return p !== null && q !== null && !isNaN(p) && !isNaN(q) && Math.abs(p - q) < 0.005;
   };
   const synced = doc => { let s = []; try { s = JSON.parse(doc.synced || '[]'); } catch (e) {} while (s.length < MAXROWS) s.push(['', '', '', '']); return s; };
-  const dirty = doc => { const a = rows(doc), b = synced(doc); return a.some((r, i) => r.some((v, j) => !same(v, b[i][j]))); };
+  const dirty = (doc, rir) => { const a = rows(doc), b = synced(doc); return a.some((r, i) => r.some((v, j) => (j < 4 || rir) && !same(v, b[i][j]))); };   // rir: the sheet's script can take RIR
   const values = p => {                    // the connector's answer; anything unexpected is an error, never "empty"
     const q = p && p.content && !Array.isArray(p.content) ? p.content : p;
     if (!q || typeof q !== 'object' || !q.range) throw { code: 'odd_answer', message: 'Google Sheets gave an answer I could not read.' };
@@ -310,23 +310,24 @@ const Logic = (() => {
   // Reads the block, checks the exercise name, writes only changed cells. call(tool, input) -> payload
   const sync = async (call, doc, name, force) => {
     const w = doc.week, d = +doc.day, e = doc.ex, want = rows(doc), base = synced(doc);
-    const live = values(await call('get_values', { spreadsheetId: SHEET, range: block(w, d, e) }));
+    const ans = await call('get_values', { spreadsheetId: SHEET, range: block(w, d, e) }), live = values(ans), rir = !!ans.rir;
+    if (!rir) want.forEach((r, i) => { r[4] = cell(base[i][4]); });   // older script: RIR waits in the app
     const there = (live[0] || [])[0] || '';
-    if (key(there) !== key(name)) return { state: 'name', there };
-    const now = want.map((_, i) => { const r = live[6 + i] || []; return [r[1], r[2], r[4], r[5]].map(cell); });
+    if (key(there) !== key(name)) return { state: 'name', there, rir };
+    const now = want.map((_, i) => { const r = live[6 + i] || []; return [r[1], r[2], r[4], r[5], r[3]].map(cell); });
     const clash = []; let lo = -1, hi = -1;
     const out = want.map((r, i) => {
       const line = r.map((v, j) => {
         if (same(v, base[i][j]) || same(v, now[i][j])) return null;
-        if (!force && now[i][j] !== '' && !same(now[i][j], base[i][j])) clash.push({ set: i + 1, what: ['weight', 'reps', 'RPE', 'note'][j], sheet: now[i][j], app: v });
+        if (!force && now[i][j] !== '' && !same(now[i][j], base[i][j])) clash.push({ set: i + 1, what: ['weight', 'reps', 'RPE', 'note', 'RIR'][j], sheet: now[i][j], app: v });
         return j === 3 && v !== '' ? "'" + v : v;
       });
       if (line.some(v => v !== null)) { if (lo < 0) lo = i; hi = i; }
-      return [line[0], line[1], null, line[2], line[3]];
+      return [line[0], line[1], line[4], line[2], line[3]];
     });
-    if (clash.length) return { state: 'clash', clash };
+    if (clash.length) return { state: 'clash', clash, rir };
     if (lo >= 0) await call('update_values', { spreadsheetId: SHEET, range: span(w, d, e, lo, hi), values: out.slice(lo, hi + 1) });
-    return { state: 'ok', synced: JSON.stringify(want), wrote: lo >= 0 };
+    return { state: 'ok', synced: JSON.stringify(want), wrote: lo >= 0, rir };
   };
   // ---- calendar
   const ymd = t => { const x = new Date(t); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
@@ -404,7 +405,7 @@ window.Offline = (() => {
       onSnapshot: n => { const f = () => n(snap(k)); settings.push(f); setTimeout(f, 0); } }),
     collection: c => ({ onSnapshot: n => { const f = ch => n({ docChanges: () => ch, metadata: { fromCache: false } }); logs.push(f); setTimeout(() => { f(Object.keys(cache).filter(k => k.startsWith(c + '/')).map(k => ({ type: 'added', doc: snap(k) }))); pull(); }, 0); } })
   };
-  const mcp = { callTool: async (s, tool, i) => { const j = await post(tool === 'get_values' ? { op: 'get', range: i.range } : { op: 'set', range: i.range, values: i.values }); return { payload: tool === 'get_values' ? { range: i.range, values: j.values } : j }; } };
+  const mcp = { callTool: async (s, tool, i) => { const j = await post(tool === 'get_values' ? { op: 'get', range: i.range } : { op: 'set', range: i.range, values: i.values }); return { payload: tool === 'get_values' ? { range: i.range, values: j.values, rir: !!j.rir } : j }; } };
   const decode = s => { const j = JSON.parse(atob(s.replace(/\s+/g, ''))); if (!j.u.startsWith(API) || !j.k) throw 0; return { u: j.u, k: j.k }; };
   function screen() {
     document.querySelector('nav').hidden = true; document.getElementById('head').innerHTML = '<h1>Connect your sheet</h1>';
@@ -441,7 +442,7 @@ const ids = e => L.id(v.week, v.day, e), plan = () => L.plan(P, v.week, v.day, l
 const clone = x => JSON.parse(JSON.stringify(x));
 
 // ---------- saving: phone first, then the log, then the sheet
-const busy = {}; let sheetBusy = false, retry = 0, retryT = 0;
+const busy = {}; let rirOn = !!store.get('rirok'), sheetBusy = false, retry = 0, retryT = 0;
 const keep = () => store.set('pending', pend);
 function save(doc) { doc.updated = Date.now(); logs[key(doc)] = doc; pend[key(doc)] = clone(doc); keep(); paintAll(); push(key(doc)); }
 const key = x => L.id(x.week, x.day, x.ex);
@@ -455,7 +456,7 @@ async function push(k) {
 function again() { clearTimeout(retryT); retryT = setTimeout(flush, Math.min(60000, 4000 * 2 ** retry++)); }
 function flush() { Object.keys(pend).forEach(push); sendSheet(); }
 const strength = x => x.day !== 'T' && x.day !== 'S';
-const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x) && !asks[key(x)]);
+const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn) && !asks[key(x)]);
 const payload = r => { if (r && r.payload !== undefined) return r.payload; const t = r && r.content && r.content[0] && r.content[0].text; try { return JSON.parse(t); } catch (e) { return t; } };
 const call = async (tool, input) => payload(await mcp.callTool('Google Sheets', tool, input, { cache: false }));
 const SAY = { needs_reauth: 'Google Sheets needs a new connect code.', server_not_connected: "Google Sheets isn't connected.", selection_required: 'Google Sheets is not connected.', not_in_manifest: 'Google Sheets is not allowed for this page yet.', approval_required: 'Google Sheets is waiting for your OK.', consent_required: 'Google Sheets is not allowed for this page yet.', blocked_by_policy: 'Google Sheets is not available for this page.', none: "This app can't reach Google Sheets from here." };
@@ -468,6 +469,7 @@ async function sendSheet(force) {
     const k = key(x), snap = clone(x);
     try {
       const r = await L.sync(call, snap, P.weeks[x.week - 1][x.day - 1].ex[x.ex - 1].n, force === k);
+      if (r.rir !== rirOn) { rirOn = r.rir; store.set('rirok', rirOn); }
       if (r.state === 'ok') { delete asks[k]; const cur = logs[k]; if (cur) { cur.synced = r.synced; cur.updated = Math.max(Date.now(), cur.updated + 1); pend[k] = clone(cur); keep(); push(k); } }
       else asks[k] = r;
       sheet = 'ok'; sheetMsg = ''; store.set('sheetok', 1);
@@ -492,7 +494,7 @@ const state = x => {
   if (!strength(x)) return ['ok', 'Saved in the app'];
   if (asks[k]) return ['wait', 'Not in sheet yet'];
   if (x.kept) return ['', 'In app, sheet left as it was'];
-  if (L.dirty(x)) return ['wait', 'Waiting for the sheet'];
+  if (L.dirty(x, rirOn)) return ['wait', 'Waiting for the sheet'];
   return x.sets.length ? ['ok', x.sets.length > 12 ? 'In sheet (first 12 sets)' : 'In sheet'] : ['', ''];
 };
 
