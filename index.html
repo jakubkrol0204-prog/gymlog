@@ -180,7 +180,7 @@ nav{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(
 nav div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:680px;margin:auto}
 nav button{min-height:56px;font-weight:600;color:var(--soft)}
 nav button[aria-current=true]{color:var(--ink);box-shadow:inset 0 4px var(--y)}
-#toast{position:fixed;inset:auto 16px 72px;max-width:500px;margin:auto;background:#111;color:#fff;border-radius:10px;padding:4px 16px;display:flex;justify-content:space-between;align-items:center;border:1px solid #444}
+#toast{position:fixed;z-index:9;inset:calc(env(safe-area-inset-top) + 8px) 16px auto;max-width:500px;margin:auto;background:#111;color:#fff;border-radius:10px;padding:4px 16px;display:flex;justify-content:space-between;align-items:center;border:1px solid #444}
 #toast[hidden]{display:none}#toast button{font-weight:600;color:var(--y)}
 </style></head><body>
 <header><div class="wrap" id="head"></div></header>
@@ -216,6 +216,16 @@ const Logic = (() => {
   const aim = e => !target(e) ? '' : e.m === 'Density' ? `${e.b} reps in ${e.a} min` : e.m === 'Giant Set' ? `${e.b} reps in total` : `${e.a} × ${e.b}`;
   const tgtKey = t => t ? `${t.a ?? ''}/${t.b ?? ''}` : '';
   // times: seconds since the timer started (s.at), and seconds since the set before (from the clock)
+  // Two copies of one exercise (this phone's and the log's). The newer one leads, but a set is only ever gone when
+  // someone deleted it (its time is in "gone"). Sets are told apart by the moment they were saved.
+  const merge = (a, b) => {
+    if (!a || !b) return a || b;
+    const [N, O] = (b.updated || 0) > (a.updated || 0) ? [b, a] : [a, b], has = new Set(N.sets.map(s => s.t)), gone = [...new Set([...(N.gone || []), ...(O.gone || [])])].filter(t => !has.has(t));
+    const sets = N.sets.map(s => { const o = s.t && O.sets.find(z => z.t === s.t); return o && (o.u || 0) > (s.u || 0) ? o : s; });
+    for (const s of O.sets) if (s.t && !has.has(s.t) && !gone.includes(s.t)) { const at = sets.findIndex(z => z.t > s.t); sets.splice(at < 0 ? sets.length : at, 0, s); }
+    if (JSON.stringify([sets, gone]) === JSON.stringify([N.sets, N.gone || []])) return N;
+    return { ...N, sets, gone, date: N.date || O.date || '', imported: sets.some(s => s.t) && !N.sets.length ? false : N.imported, updated: Math.max(N.updated || 0, O.updated || 0) + 1 };
+  };
   const clock = n => { n = Math.max(0, Math.floor(n)); const h = Math.floor(n / 3600), m = Math.floor(n / 60) % 60, s = String(n % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
   const gap = (sets, n) => { const a = sets[n - 1], b = sets[n], g = a && a.t && b.t ? Math.round((b.t - a.t) / 1000) : 0; return g >= 15 && g < 3600 ? g : null; };
   const hit = (e, sets) => {               // same rules as the sheet's "This week" cell
@@ -402,7 +412,7 @@ const Logic = (() => {
     return { of: ex.length, n: done.length, state: !done.length ? 'none' : done.length < ex.length ? 'half' : 'done', reps: total(sets), kg: volume(sets),
       names: done.map(([e, x]) => x.swap || e.n), date: done.map(([, x]) => x.date).filter(Boolean).sort()[0] || '', old: done.some(([, x]) => x.imported) };
   };
-  return { eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
+  return { merge, eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;
 </script>
@@ -426,11 +436,20 @@ window.Offline = (() => {
   const copy = x => JSON.parse(JSON.stringify(x));
   const snap = k => ({ id: k.split('/').pop(), exists: k in cache, data: () => cache[k] && copy(cache[k]), metadata: { fromCache: false, hasPendingWrites: false } });
   const take = (k, d) => { const had = k in cache; cache[k] = copy(d); (k.startsWith('logs/') ? logs : settings).forEach(f => k.startsWith('logs/') ? f([{ type: had ? 'modified' : 'added', doc: snap(k) }]) : f()); };
-  const pull = async () => { try { const j = await post({ op: 'all' }); let n = 0; for (const k in j.docs) if (!cache[k] || (j.docs[k].updated || 0) > (cache[k].updated || 0)) { take(k, j.docs[k]); n++; } if (n) set('cache', cache); } catch (e) {} };
-  const db = {
-    doc: k => ({ get: async () => snap(k), set: async d => { await post({ op: 'save', id: k, doc: d }); take(k, d); set('cache', cache); },
+  const stash = () => { try { set('cache', cache); } catch (e) {} };
+  // the whole log as the sheet has it now. Every exercise that differs goes to the app, which puts the two copies together.
+  let going = null, last = 0;
+  const pull = () => going || (going = (async () => {
+    const j = await post({ op: 'all' }), ch = []; let n = 0;
+    for (const k in j.docs) if (k.startsWith('logs/')) { if (JSON.stringify(j.docs[k]) !== JSON.stringify(cache[k])) { cache[k] = j.docs[k]; ch.push({ type: 'modified', server: true, doc: snap(k) }); } } else if (!cache[k] || (j.docs[k].updated || 0) > (cache[k].updated || 0)) { take(k, j.docs[k]); n++; }
+    for (const k in cache) if (k.startsWith('logs/') && !j.docs[k]) ch.push({ type: 'modified', server: true, missing: true, doc: snap(k) });   // only this phone has it: send it back
+    if (ch.length) logs.forEach(f => f(ch)); if (n || ch.length) stash(); last = Date.now();
+  })().finally(() => { going = null; }));
+  const fresh = async max => { if (Date.now() - last > (max || 60000) || last > Date.now()) await pull(); };
+  const db = { fresh,
+    doc: k => ({ get: async () => snap(k), set: async d => { const j = await post({ op: 'save', id: k, doc: d }); if (j.older) { last = 0; throw fail('stale', true); } take(k, d); stash(); },
       onSnapshot: n => { const f = () => n(snap(k)); settings.push(f); setTimeout(f, 0); } }),
-    collection: c => ({ onSnapshot: n => { const f = ch => n({ docChanges: () => ch, metadata: { fromCache: false } }); logs.push(f); setTimeout(() => { f(Object.keys(cache).filter(k => k.startsWith(c + '/')).map(k => ({ type: 'added', doc: snap(k) }))); pull(); }, 0); } })
+    collection: c => ({ onSnapshot: n => { const f = ch => n({ docChanges: () => ch, metadata: { fromCache: false } }); logs.push(f); setTimeout(() => { f(Object.keys(cache).filter(k => k.startsWith(c + '/')).map(k => ({ type: 'added', doc: snap(k) }))); pull().catch(() => {}); }, 0); } })
   };
   const mcp = { callTool: async (s, tool, i) => { const j = await post(tool === 'get_values' ? { op: 'get', range: i.range } : { op: tool === 'set_target' ? 'target' : 'set', range: i.range, values: i.values }); return { payload: tool === 'get_values' ? { range: i.range, values: j.values, rir: !!j.rir, tgt: !!j.tgt } : j }; } };
   const decode = s => { const j = JSON.parse(atob(s.replace(/\s+/g, ''))); if (!j.u.startsWith(API) || !j.k) throw 0; return { u: j.u, k: j.k }; };
@@ -458,7 +477,7 @@ window.Offline = (() => {
 Offline.start(() => {
 const L = Logic, P = JSON.parse(document.getElementById('program').textContent), $ = i => document.getElementById(i);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const store = { get: k => { try { return JSON.parse(localStorage.getItem('gymlog.' + k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem('gymlog.' + k, JSON.stringify(v)); } catch (e) {} } };
+const store = { get: k => { try { return JSON.parse(localStorage.getItem('gymlog.' + k)); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem('gymlog.' + k, JSON.stringify(v)); return true; } catch (e) { return false; } } };
 const SHORT = { 1: 'Mon', 2: 'Tue', 3: 'Wed', T: 'Thu', 4: 'Fri', 5: 'Sat', S: 'Sun' };
 let bank = [], start = '2026-12-21', logs = {}, pend = store.get('pending') || {}, loaded = false, late = false, dbErr = '', db, mcp, ready = false;
 let sheet = store.get('sheetok') ? 'ok' : 'new', sheetMsg = '', asks = {}, opened = L.ymd(Date.now());
@@ -470,13 +489,20 @@ const clone = x => JSON.parse(JSON.stringify(x));
 
 // ---------- saving: phone first, then the log, then the sheet
 const busy = {}; let rirOn = !!store.get('rirok'), tgtOn = !!store.get('tgtok'), tgtAsked = false, sheetBusy = false, retry = 0, retryT = 0;
-const keep = () => store.set('pending', pend);
+let full = false; const keep = () => { full = !store.set('pending', pend); };
+// What you typed but did not save yet. Kept on the phone for every exercise until you save or cancel.
+// Key = the exercise; with "/e" behind it = a change to a saved set.
+const drafts = store.get('drafts') || {}, putDraft = (k, f) => { if (f) drafts[k] = { ...f, at: Date.now() }; else if (!(k in drafts)) return; else delete drafts[k]; full = !store.set('drafts', drafts) || full; };
+const draftKey = f => ids(v.active) + (f && f.edit != null ? '/e' : '');
+function keepDraft() {
+  const f = v.form; if (!f || !v.active) return; const b = f.edit != null ? f.was : clean(v.active), same = b && Object.keys(b).every(k => k === 'edit' || String(f[k] ?? '') === String(b[k] ?? '')); putDraft(draftKey(f), same ? null : f);
+}
 function save(doc) { doc.updated = Date.now(); logs[key(doc)] = doc; pend[key(doc)] = clone(doc); keep(); paintAll(); push(key(doc)); }
 const key = x => L.id(x.week, x.day, x.ex);
 async function saveMany(docs) { const t = Date.now(); docs.forEach(x => { x.updated = t; logs[key(x)] = x; pend[key(x)] = clone(x); }); keep(); paint(); for (const x of docs) await push(key(x)); }
 async function push(k) {
   if (busy[k] || !db) return; busy[k] = true;
-  try { while (pend[k]) { const s = pend[k]; await db.doc('logs/' + k).set(clone(s)); if (pend[k] === s) { delete pend[k]; keep(); } dbErr = ''; retry = 0; } }
+  try { while (pend[k]) { if (db.fresh) await db.fresh(); const s = pend[k]; if (!s) break; await db.doc('logs/' + k).set(clone(s)); if (pend[k] === s) { delete pend[k]; keep(); } dbErr = ''; retry = 0; } }
   catch (e) { dbErr = e && e.code || 'unavailable'; if (!['invalid_argument', 'quota_exceeded', 'revoked', 'not_granted', 'capability_disabled'].includes(dbErr)) again(); }
   busy[k] = false; paintAll(); sendSheet();
 }
@@ -494,7 +520,7 @@ async function sendSheet(force) {
   if (!mcp) { if (ready) { sheet = 'none'; sheetMsg = SAY.none; paintAll(); } return; }
   sheetBusy = true;
   for (const x of list) {
-    const k = key(x), snap = clone(x);
+    const k = key(x), snap = clone(logs[k] || x);
     try {
       const e0 = P.weeks[x.week - 1][x.day - 1].ex[x.ex - 1], r = await L.sync(call, snap, e0.n, force === k, e0);
       if (!r.tgt) tgtAsked = true;
@@ -505,7 +531,7 @@ async function sendSheet(force) {
       sheet = 'ok'; sheetMsg = ''; store.set('sheetok', 1);
     } catch (e) {
       const c = e && e.code || 'upstream_error'; sheet = SAY[c] ? c : 'trouble'; sheetMsg = SAY[c] || "Google Sheets didn't answer. Your sets are safe in the app.";
-      if (e && e.retryable && retry < 5) { sheet = 'ok'; again(); }
+      if (e && e.retryable) { sheet = 'ok'; if (retry < 5) sheetMsg = ''; again(); }   // no signal: keeps trying by itself
       break;
     }
   }
@@ -546,6 +572,7 @@ function paintNotes() {
   const n = [], p = Object.keys(pend).length;
   if (!loaded && late) n.push(['bad', "Can't reach your saved log yet. Check the signal; it opens by itself when it answers."]);
   if (ready && !db) n.push(['bad', "This app can't save from here. Close the app and open it again."]);
+  if (full) n.push(['bad', "This iPhone's storage is full, so new sets may not be kept. Free some space, then open the app again."]);
   if (dbErr && p) n.push(['bad', `${p} ${p === 1 ? 'exercise is' : 'exercises are'} saved on this phone only. ${dbErr === 'quota_exceeded' ? 'The log is full.' : 'It sends again when the signal is back.'}`, 'flush', 'Send now']);
   if (loaded && (sheet !== 'ok' || sheetMsg)) n.push([sheet === 'new' ? '' : 'bad', sheetMsg || 'Connect your Google Sheet so every set goes there too.', 'connect', sheet === 'new' ? 'Connect' : 'Try again']);
   $('notes').innerHTML = n.map(([c, t, a, l]) => `<div class="note ${c}"><span>${esc(t)}</span>${a ? `<button class="link" data-act="${a}">${l}</button>` : ''}</div>`).join('');
@@ -570,15 +597,20 @@ const where = x => `Week ${x.week}, ${SHORT[x.day]}${x.date ? ' ' + nice(x.date)
 function cardTop(i) {
   const e = plan()[i - 1], x = logs[ids(i)], sets = x ? x.sets : [], name = x && x.swap || e.n, on = v.active === i;
   if (e.cut) return `<div class="top"><h2>${strengthDay() ? 'Nothing here this week' : 'Free slot'}</h2></div>${e.p ? `<p class="p">${esc(e.p)}</p>` : ''}`;
-  if (drill()) return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(e.n)}</h2><small>${esc(e.c)}</small></div>${x && x.result ? `<div class="count full"><span class="num">${esc(x.result)}</span></div>` : ''}</button>${descOf(e, x) ? `<p class="p">${esc(descOf(e, x))}</p>` : ''}${x && x.note ? `<p class="last">${esc(x.note)}</p>` : ''}`;
+  if (drill()) return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(e.n)}</h2><small>${esc(e.c)}</small></div>${x && x.result ? `<div class="count full"><span class="num">${esc(x.result)}</span></div>` : ''}</button>${on ? '' : unsaved(i)}${descOf(e, x) ? `<p class="p">${esc(descOf(e, x))}</p>` : ''}${x && x.note ? `<p class="last">${esc(x.note)}</p>` : ''}`;
   const c = L.count(x && x.swap ? { m: '' } : e, sets), sg = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = on ? L.last(P, logs, v.week, +v.day, i, name) : null;
   return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(name)}</h2>${x && x.swap ? `<small>Today instead of ${esc(e.n)}</small>` : ''}</div><div class="count ${c.full ? 'full' : ''}"><span class="num">${c.big}</span><small>${c.unit} · ${c.small}</small></div></button>
   ${e.was && !x.swap ? `<p class="last"><b>Changed for this day: ${L.aim(e)}</b> (plan ${L.aim(e.was)})</p>` : ''}<p class="p">${esc(descOf(e, x))}</p>
   ${sg && (on || !sets.length) ? `<div class="say ${sg.add ? 'add' : ''}"><span class="num">${sg.add ? 'ADD WEIGHT' : 'KEEP WEIGHT'} → ${L.kg(sg.kg)} kg${e.plus ? ' added' : ''}</span>Week ${sg.week}: ${sg.count.big} ${sg.count.unit}</div>` : ''}
   ${on ? `<p class="last">${la ? `<b>${where(la)}:</b> ${esc(line(la.sets))}` : 'First time in this log.'}</p>${la && timesLine(la.sets) ? `<p class="last">${timesLine(la.sets)}</p>` : ''}` : ''}
   ${on ? bestLine(name, e, x, la) : ''}
-  ${sets.length ? `<ol class="sets">${sets.map((s, n) => `<li><button data-act="edit" data-v="${i}" data-n="${n}" aria-pressed="${!!(on && v.form && v.form.edit === n)}" aria-label="Set ${n + 1}, change"><span class="n">${n + 1}</span><span class="num">${setText(s)}</span><span class="x">${[s.rpe != null && s.rpe !== '' ? 'RPE ' + esc(s.rpe) : '', rirOf(x, n) != null && rirOf(x, n) !== '' ? 'RIR ' + esc(rirOf(x, n)) : '', esc(s.note), s.t && s.at == null ? new Date(s.t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '', ...stamps(sets, n)].filter(Boolean).join(' · ')}${s.pr ? ' <span class="pr">New best</span>' : ''}</span></button></li>`).join('')}</ol>` : ''}
+  ${on ? '' : unsaved(i)}${sets.length ? `<ol class="sets">${sets.map((s, n) => `<li><button data-act="edit" data-v="${i}" data-n="${n}" aria-pressed="${!!(on && v.form && v.form.edit === n)}" aria-label="Set ${n + 1}, change"><span class="n">${n + 1}</span><span class="num">${setText(s)}</span><span class="x">${[s.rpe != null && s.rpe !== '' ? 'RPE ' + esc(s.rpe) : '', rirOf(x, n) != null && rirOf(x, n) !== '' ? 'RIR ' + esc(rirOf(x, n)) : '', esc(s.note), s.t && s.at == null ? new Date(s.t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '', ...stamps(sets, n)].filter(Boolean).join(' · ')}${s.pr ? ' <span class="pr">New best</span>' : ''}</span></button></li>`).join('')}</ol>` : ''}
   ${x ? ask(x, i) : ''}`;
+}
+function unsaved(i) {
+  const d = drafts[ids(i)], e = drafts[ids(i) + '/e'], f = d || e; if (!f) return '';
+  const t = f.r !== undefined && f.w !== undefined ? [f.w.trim() && f.w + ' kg', f.r.trim() && '× ' + f.r, f.p.trim() && 'RPE ' + f.p, f.i.trim() && 'RIR ' + f.i, f.n.trim()] : [f.r, f.n];
+  return `<p class="last"><span class="pr">Not saved yet</span> ${d ? '' : `change to set ${f.edit + 1}: `}${esc(t.filter(Boolean).join(' '))}. Open to finish.</p>`;
 }
 const load = n => n === 0 ? 'Bodyweight' : L.kg(n) + ' kg';
 function bestLine(name, e, x, la) {      // best for the reps of today: the plan's reps, else your last set, else last time
@@ -752,7 +784,8 @@ function paintAll() {      // data changed: never touches a field someone is typ
 const drawForm = i => { if (here && here.k === spot()) here.active = v.active; const a = $('a' + i); if (a) { a.innerHTML = cardTop(i); $('f' + i).innerHTML = cardForm(i); } hot(); };
 
 // ---------- actions
-const blank = i => { const x = logs[ids(i)]; if (drill()) return { r: x ? x.result || '' : '', n: x ? x.note || '' : '' }; const s = x && x.sets[x.sets.length - 1], g = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = L.last(P, logs, v.week, +v.day, i, x && x.swap || plan()[i - 1].n); const w = s && s.w != null ? s.w : g ? g.kg : la && L.top(la.sets) ? L.top(la.sets) : ''; return { w: String(w), r: '', p: '', i: '', n: '', edit: null }; };
+const blank = i => { const d = drafts[ids(i)], c = clean(i); return d ? Object.fromEntries(Object.keys(c).map(k => [k, d[k] ?? c[k]])) : c; };   // what you typed before, or an empty form
+const clean = i => { const x = logs[ids(i)]; if (drill()) return { r: x ? x.result || '' : '', n: x ? x.note || '' : '' }; const s = x && x.sets[x.sets.length - 1], g = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = L.last(P, logs, v.week, +v.day, i, x && x.swap || plan()[i - 1].n); const w = s && s.w != null ? s.w : g ? g.kg : la && L.top(la.sets) ? L.top(la.sets) : ''; return { w: String(w), r: '', p: '', i: '', n: '', edit: null }; };
 function activate(i) { v.active = i; v.swap = null; v.desc = v.tgt = null; v.add = null; v.form = i ? blank(i) : null; }
 function first() { const ex = plan(), i = ex.findIndex((e, n) => { const x = logs[ids(n + 1)]; return !e.cut && !(x && (x.result || x.sets.length && (() => { const t = L.target(e); return x.swap || !t || L.count(e, x.sets).full; })())); }); return i + 1; }
 function goDay(w, d, act) { v.week = w; v.day = d; v.tab = 'log'; activate(act ? first() : 0); paint(); scrollTo(0, 0); if (act && v.active > 1) $('c' + v.active).scrollIntoView({ block: 'start' }); }
@@ -762,26 +795,32 @@ const fail = t => { const e = $('ferr'); e.textContent = t; e.hidden = false; };
 // heavier than every set of that many reps or more (old sheets and this log)? gives the old best, or null
 const beaten = (x, s, n) => { if (!bank.length || s.w == null) return null; const rest = { ...logs, [key(x)]: { ...x, sets: x.sets.filter((_, j) => j !== n) } }, b = L.toBeat(bank, rest, x.swap || x.name, s.r); return b !== null && s.w > b ? b : null; };
 function putSet(i, x, s, n) {           // n: the set being changed, none for a new one. Returns the old best when this beats it.
-  const k = key(x), t = timerOf(k), at = n != null ? x.sets[n].at : t ? Math.round((Date.now() - t.t0) / 1000) : null, b = beaten(x, s, n ?? -1);
+  const k = key(x), t = timerOf(k), old = n != null ? x.sets[n] : null, at = n != null ? x.sets[n].at : t ? Math.round((Date.now() - t.t0) / 1000) : null, b = beaten(x, s, n ?? -1);
+  if (old) s.u = Date.now(); else while (x.sets.some(z => z.t === s.t) || (x.gone || []).includes(s.t)) s.t++;
   if (at != null) s.at = at; if (b !== null) s.pr = true;
   if (n != null) x.sets[n] = s; else { if (x.imported && !x.sets.length) x.imported = false; x.sets.push(s); if (x.sets.length === 1) x.date = ''; stamp(x); }
   x.kept = false; delete asks[k]; save(x); return b === null ? '' : `New best × ${s.r}: ${L.kg(s.w)} kg (before: ${b ? L.kg(b) + ' kg' : 'bodyweight'})`;
 }
+// a set is found by the moment it was saved, so it stays the right one when another copy adds sets in between
+const where0 = (x, f) => f.edit == null ? -1 : f.et ? x.sets.findIndex(s => s.t === f.et) : x.sets[f.edit] ? f.edit : -1;
+// changes one exercise that may not be on the screen any more (Undo)
+function later(k, fn) { const x = clone(logs[k]); fn(x); x.kept = false; delete asks[k]; save(x); if (v.tab === 'log' && v.active && ids(v.active) === k) { if (v.form?.edit != null) v.form = blank(v.active); drawForm(v.active); } }
+const drop = (x, n) => { const s = x.sets[n]; x.sets.splice(n, 1); if (x.rir) x.rir.splice(n, 1); if (s.t) x.gone = [...(x.gone || []), s.t]; if (!x.sets.length) x.date = ''; };
 document.addEventListener('submit', ev => {
   ev.preventDefault(); const i = +ev.target.dataset.v, x = docFor(i);
-  if (drill()) { if (!x.result && !x.imported) x.date = ''; x.result = v.form.r.trim() || 'done'; x.note = v.form.n.trim(); stamp(x); v.form = { r: x.result, n: x.note }; save(x); drawForm(i); document.activeElement.blur(); return toast('Saved'); }
-  const f = v.form, w = L.num(f.w), r = L.num(f.r), p = L.num(f.p), q = L.num(f.i), old = f.edit != null ? x.sets[f.edit] : null;
+  if (drill()) { if (!x.result && !x.imported) x.date = ''; x.result = v.form.r.trim() || 'done'; x.note = v.form.n.trim(); stamp(x); putDraft(ids(i)); v.form = { r: x.result, n: x.note }; save(x); drawForm(i); document.activeElement.blur(); return toast('Saved'); }
+  const f = v.form, w = L.num(f.w), r = L.num(f.r), p = L.num(f.p), q = L.num(f.i), n0 = where0(x, f), old = n0 < 0 ? null : x.sets[n0];
   if (w === null || isNaN(w) || w > 700) return fail('Check the weight. Type 0 for bodyweight.');
   if (r === null || isNaN(r) || r % 1 || r < 1 || r > 200) return fail('Type the reps as a whole number.');
   if (f.p.trim() && !(old && String(old.rpe) === f.p.trim()) && (isNaN(p) || p < 1 || p > 10)) return fail('RPE goes from 1 to 10.');
-  if (f.i.trim() && !(old && String(rirOf(x, f.edit)) === f.i.trim()) && (isNaN(q) || q < 0 || q > 10)) return fail('RIR goes from 0 to 10.');
+  if (f.i.trim() && !(old && String(rirOf(x, n0)) === f.i.trim()) && (isNaN(q) || q < 0 || q > 10)) return fail('RIR goes from 0 to 10.');
   const s = { w, r, rpe: p === null ? null : isNaN(p) ? f.p.trim() : p, rir: q === null ? null : isNaN(q) ? f.i.trim() : q, note: f.n.trim(), t: old ? old.t : Date.now() };
-  const pr = putSet(i, x, s, old ? f.edit : null); if (pr && !(old && old.pr && old.w === s.w && old.r === s.r)) toast(pr);
+  const pr = putSet(i, x, s, old ? n0 : null); putDraft(draftKey(f)); $('toast').hidden = true; if (pr && !(old && old.pr && old.w === s.w && old.r === s.r)) toast(pr);
   v.form = blank(i); drawForm(i); document.activeElement.blur(); if (sheet === 'new') connect();
 });
 document.addEventListener('input', ev => {
   const m = { fw: 'w', fr: 'r', fp: 'p', fi: 'i', fn: 'n' }[ev.target.id];
-  if (m && v.form) { v.form[m] = ev.target.value; const e = $('ferr'); if (e) e.hidden = true; }
+  if (m && v.form) { v.form[m] = ev.target.value; keepDraft(); const e = $('ferr'); if (e) e.hidden = true; }
   if (ev.target.id === 'q') { v.q = ev.target.value; $('ql').innerHTML = allList(); }
   if (ev.target.id === 'bw') { const n = L.num(ev.target.value); store.set('bw', n > 0 ? n : null); $('est').innerHTML = estBox(); $('tr').innerHTML = trendBox(); }
   if (ev.target.id === 'q2') { v.q2 = ev.target.value; $('bl').innerHTML = bestList(); }
@@ -790,7 +829,7 @@ document.addEventListener('input', ev => {
   if (ev.target.id === 'sw') { const a = v.add != null; v[a ? 'add' : 'swap'] = ev.target.value; $('swl').innerHTML = options(a ? 0 : v.active); }
   hot();
 });
-const setSwap = (i, n) => { const x = docFor(i); x.swap = L.key(n) === L.key(x.name) ? '' : n; x.kept = false; delete asks[key(x)]; v.swap = null; save(x); v.form = blank(i); drawForm(i); };
+const setSwap = (i, n) => { const x = docFor(i); x.swap = L.key(n) === L.key(x.name) ? '' : n; x.kept = false; delete asks[key(x)]; v.swap = null; putDraft(ids(i)); putDraft(ids(i) + '/e'); save(x); v.form = blank(i); drawForm(i); };
 const setTgt = (i, t) => { const x = docFor(i); x.tgt = t; x.kept = false; tgtAsked = false; delete asks[key(x)]; v.tgt = null; save(x); drawForm(i); toast(t ? `This day: ${L.aim(plan()[i - 1])}` : 'The plan is back'); };
 const setDesc = (i, t) => { const x = docFor(i), p = plan()[i - 1].p || ''; x.desc = t === p.trim() ? '' : t; v.desc = v.tgt = null; save(x); drawForm(i); toast(x.desc ? 'Description saved' : p ? 'Program text is back' : 'Description removed'); };
 // Thursday and Sunday: change, add, remove, copy. Every one of them can be undone.
@@ -809,10 +848,10 @@ const ACT = {
   up: b => trail[at - 1]?.tab === b.v ? history.back() : ACT.tab(b),
   thisweek: async () => { const s = L.startFor(v.week, Date.now()); try { await db.doc('settings/app').set({ start: s }); start = s; toast(`Week ${v.week} is now your current week`); } catch (e) { toast("Couldn't save that. Try again."); } paint(); },
   open: b => { const i = +b.v, was = v.active; activate(was === i ? 0 : i); if (was) drawForm(was); drawForm(i); },
-  edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n], q = rirOf(logs[ids(i)], +b.n); v.active = i; v.swap = null; v.desc = v.tgt = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', i: q ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); if (was && was !== i) drawForm(was); drawForm(i); },
-  again: b => { const i = +b.v, x = docFor(i), before = clone(x), z = x.sets[x.sets.length - 1]; if (!z || Date.now() - z.t < 1500) return;   // a double tap saves once
-    const pr = putSet(i, x, { w: z.w, r: z.r, rpe: null, rir: null, note: '', t: Date.now() }); drawForm(i); if (sheet === 'new') connect();
-    toast(pr || `Set ${x.sets.length} saved: ${setText(z)}`, () => { before.synced = logs[key(before)].synced; save(before); if (v.active === i && ids(i) === key(before)) drawForm(i); }, 'Undo'); },
+  edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n], q = rirOf(logs[ids(i)], +b.n); v.active = i; v.swap = null; v.desc = v.tgt = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', i: q ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); { const d = drafts[ids(i) + '/e'], was = { ...v.form }; if (d && (s.t ? d.et === s.t : d.edit === +b.n)) for (const k of ['w', 'r', 'p', 'i', 'n']) v.form[k] = d[k]; v.form.et = s.t || 0; v.form.was = was; } if (was && was !== i) drawForm(was); drawForm(i); },
+  again: b => { const i = +b.v, x = docFor(i), z = x.sets[x.sets.length - 1]; if (!z || Date.now() - z.t < 1500) return;   // a double tap saves once
+    const pr = putSet(i, x, { w: z.w, r: z.r, rpe: null, rir: null, note: '', t: Date.now() }), mine = x.sets[x.sets.length - 1].t; drawForm(i); if (sheet === 'new') connect();
+    toast(pr || `Set ${x.sets.length} saved: ${setText(z)}`, () => later(key(x), c => { const n = c.sets.findIndex(s => s.t === mine); if (n >= 0) drop(c, n); }), 'Undo'); },
   start: b => { store.set('timer', { k: ids(+b.v), t0: Date.now() }); drawForm(+b.v); },
   stop: b => { const i = +b.v, t = store.get('timer'), k = ids(i); store.set('timer', null); drawForm(i); toast('Timer stopped', () => { store.set('timer', t); if (v.active === i && ids(i) === k) drawForm(i); }, 'Undo'); },
   pt: b => { v.pt = +b.n; $('tr').innerHTML = trendBox(); },
@@ -821,9 +860,11 @@ const ACT = {
     if (!g && bad(a, e.m === 'Density' ? 90 : 12)) return no(e.m === 'Density' ? 'Minutes go from 1 to 90.' : 'Sets go from 1 to 12.'); if (bad(r, 200)) return no('Type the reps as a whole number.');
     setTgt(i, (g || a === p.a) && r === p.b ? null : { a, b: r }); },
   plantgt: b => setTgt(+b.v, null),
-  cancel: b => { v.form = blank(+b.v); drawForm(+b.v); },
-  del: b => { const i = +b.v, x = docFor(i), before = clone(x); x.sets.splice(v.form.edit, 1); if (x.rir) x.rir.splice(v.form.edit, 1); if (!x.sets.length) x.date = ''; x.kept = false; save(x); v.form = blank(i); drawForm(i); toast('Set deleted', () => { before.synced = logs[key(before)].synced; save(before); if (v.active === i && ids(i) === key(before)) { v.form = blank(i); drawForm(i); } }, 'Undo'); },
-  step: b => { const f = $(b.f), m = b.f === 'fw' ? 'w' : 'r', e = plan()[v.active - 1], n = L.num(f.value), t = L.target(e), s = (logs[ids(v.active)] || { sets: [] }).sets, z = s[s.length - 1]; let y = n === null || isNaN(n) ? (m === 'r' ? (z ? z.r : t && t.reps || 5) : 20) : n + +b.by; y = Math.max(m === 'r' ? 1 : 0, y); f.value = v.form[m] = String(Math.round(y * 100) / 100); hot(); },
+  cancel: b => { putDraft(draftKey(v.form)); v.form = blank(+b.v); drawForm(+b.v); },
+  del: b => { const i = +b.v, x = docFor(i), n = where0(x, v.form), date = x.date; putDraft(draftKey(v.form)); if (n < 0) { v.form = blank(i); return drawForm(i); }
+    const s = x.sets[n], rir = x.rir ? x.rir[n] : null; drop(x, n); x.kept = false; delete asks[key(x)]; save(x); v.form = blank(i); drawForm(i);
+    toast('Set deleted', () => later(key(x), c => { if (s.t && c.sets.some(z => z.t === s.t)) return; const at = Math.min(n, c.sets.length); c.sets.splice(at, 0, s); if (c.rir) c.rir.splice(at, 0, rir); c.gone = (c.gone || []).filter(t => t !== s.t); c.date = c.date || date; }), 'Undo'); },
+  step: b => { const f = $(b.f), m = b.f === 'fw' ? 'w' : 'r', e = plan()[v.active - 1], n = L.num(f.value), t = L.target(e), s = (logs[ids(v.active)] || { sets: [] }).sets, z = s[s.length - 1]; let y = n === null || isNaN(n) ? (m === 'r' ? (z ? z.r : t && t.reps || 5) : 20) : n + +b.by; y = Math.max(m === 'r' ? 1 : 0, y); f.value = v.form[m] = String(Math.round(y * 100) / 100); keepDraft(); hot(); },
   swap: b => { v.swap = v.swap == null ? '' : null; v.desc = v.tgt = null; drawForm(+b.v); }, noswap: b => { v.swap = null; drawForm(+b.v); },
   pick: b => { if (!drill()) return setSwap(+b.v, b.n); const x = docFor(+b.v); if (x.added) { x.name = b.n; x.swap = ''; } else x.swap = L.key(b.n) === L.key(x.name) ? '' : b.n; x.desc = b.d || ''; change([x], `Changed to ${b.n}`, () => { v.swap = null; }); },
   unswap: b => { if (!drill()) return setSwap(+b.v, plan()[b.v - 1].n); const x = docFor(+b.v); x.swap = x.desc = ''; change([x], `${x.name} is back`, () => { v.swap = null; }); },
@@ -832,13 +873,13 @@ const ACT = {
   block: b => { v.tab = 'block'; v.block = +b.v; paint(); scrollTo(0, 0); },
   one: b => { v.from = v.tab === 'best' || v.tab === 'log' ? v.tab : 'all'; v.tab = 'one'; v.name = b.v; v.pt = null; paint(); scrollTo(0, 0); },
   workout: b => { v.back = 1; goDay(+b.w, b.v, false); },
-  cleardrill: b => { const x = docFor(+b.v); x.result = ''; x.note = ''; x.date = ''; save(x); v.form = blank(+b.v); drawForm(+b.v); },
+  cleardrill: b => { const x = docFor(+b.v); x.result = ''; x.note = ''; x.date = ''; putDraft(ids(+b.v)); save(x); v.form = blank(+b.v); drawForm(+b.v); },
   force: b => { const k = ids(+b.v); delete asks[k]; sendSheet(k); }, leave: b => { const x = docFor(+b.v); delete asks[key(x)]; x.kept = true; save(x); },
   flush: () => { retry = 0; flush(); }, connect
 };
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-act]'); if (b && ACT[b.dataset.act]) ACT[b.dataset.act](b.dataset); });
 addEventListener('online', () => { retry = 0; flush(); });
-document.addEventListener('visibilitychange', () => { if (document.hidden) return; flush(); const t = L.ymd(Date.now()); if (t !== opened) { opened = t; if (loaded && v.tab === 'log' && !(v.form && (v.form.r || v.form.n))) ACT.today(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; flush(); db?.fresh?.(20000).catch(() => {}); const t = L.ymd(Date.now()); if (t !== opened) { opened = t; if (loaded && v.tab === 'log' && !Object.keys(drafts).length) ACT.today(); } });
 const hot = () => tick() || window.claude?.hot?.snapshot?.(() => ({ v }));
 
 // ---------- start
@@ -848,12 +889,19 @@ async function boot(d) {
   window.claude?.use?.('mcp').then(m => { mcp = m; ready = true; if (loaded) sendSheet(); }, () => { ready = true; });
   db = window.claude?.use ? await window.claude.use('db').catch(() => null) : null;
   if (!db) { ready = true; return paintNotes(); }
-  const place = () => { if (placed || !loaded) return; placed = true; if (back) { v = back; paint(); } else { const n = L.today(start, Date.now()); goDay(n.week, n.day, true); } flush(); };
+  const place = () => { if (placed || !loaded) return; placed = true; if (back) { v = back; paint(); } else { const n = L.today(start, Date.now()); goDay(n.week, n.day, true); const d = plan().findIndex((_, q) => drafts[ids(q + 1)]) + 1; if (d && d !== v.active) { activate(d); paint(); $('c' + d).scrollIntoView({ block: 'start' }); } } flush(); };
   let gotS = false, gotL = false; const both = () => { if (gotS && gotL && !loaded) { loaded = true; place(); } };
   db.doc('settings/app').onSnapshot(s => { const x = s.data(); if (x && x.start) start = x.start; if (!s.metadata.fromCache) gotS = true; both(); if (placed) paintAll(); }, () => { gotS = true; both(); });
   db.doc('bank/lifts').onSnapshot(s => { const x = s.data(); if (x && x.x) { bank = x.x; if (placed) paintAll(); } }, () => {});
   db.collection('logs').onSnapshot(s => {
-    s.docChanges().forEach(c => { const k = c.doc.id; if (pend[k] || busy[k]) return; if (c.type === 'removed') delete logs[k]; else { const x = clone(c.doc.data()); if (!logs[k] || (x.updated || 0) >= (logs[k].updated || 0)) logs[k] = x; } });
+    s.docChanges().forEach(c => { const k = c.doc.id;
+      if (c.missing) { if (logs[k] && !pend[k]) { pend[k] = clone(logs[k]); setTimeout(() => push(k), 0); keep(); } return; }
+      if (c.server) {                       // the log in the sheet differs from this phone: put them together, lose nothing
+        const x = clone(c.doc.data()), m = clone(L.merge(logs[k], x)); logs[k] = m;
+        if ((m.updated || 0) > (x.updated || 0)) { pend[k] = clone(m); setTimeout(() => push(k), 0); } else delete pend[k];
+        return keep();
+      }
+      if (pend[k] || busy[k]) return; if (c.type === 'removed') delete logs[k]; else { const x = clone(c.doc.data()); if (!logs[k] || (x.updated || 0) >= (logs[k].updated || 0)) logs[k] = x; } });
     if (!gotL) for (const k in pend) logs[k] = clone(pend[k]);
     if (!s.metadata.fromCache) gotL = true; both(); if (placed) paintAll();
   }, e => { dbErr = e.code; late = true; paintNotes(); });
