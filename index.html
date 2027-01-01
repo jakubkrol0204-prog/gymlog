@@ -132,6 +132,10 @@ header :focus-visible{outline-color:#111}
 .sets .n{color:var(--soft);font-size:14px}
 .sets .num{font-size:23px;white-space:nowrap}
 .sets .x{font-size:14px;color:var(--soft);text-align:right;overflow-wrap:anywhere}
+.tm{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:10px;min-height:44px}.tm .num{font-size:34px;line-height:1.1;font-variant-numeric:tabular-nums}.tm .over{background:var(--y);color:#111;border-radius:6px;padding:0 8px}.tm small{font-size:15px;color:var(--soft);font-variant-numeric:tabular-nums}.tm div{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px}
+.again{width:100%;min-height:48px;margin-top:8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-weight:600;font-size:17px}
+.pr{background:var(--y);color:#111;border-radius:5px;padding:0 6px;font-weight:600;white-space:nowrap}
+.tr{margin:18px 0 0}.tr svg{display:block;width:100%;height:auto;overflow:visible}.tr text{font-size:13px;fill:var(--soft)}.tr .big{font-size:16px;font-weight:600;fill:var(--ink)}.tr p{margin:4px 0 0;font-size:15px;min-height:1.5em}.tr h2{margin:0 0 6px}
 .duo{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 form{margin-top:12px;background:var(--field);border-radius:12px;padding:12px}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
@@ -207,6 +211,13 @@ const Logic = (() => {
     if ((e.m === 'Sets x Reps' || e.m === 'EMOM') && e.a > 0 && e.b > 0) return { kind: 'sets', n: e.a, reps: e.b };
     return null;
   };
+  // sets and reps changed for one day: x.tgt = { a, b }, same meaning as the plan's a and b
+  const eff = (e, x) => x && x.tgt && target(e) ? { ...e, a: x.tgt.a ?? e.a, b: x.tgt.b ?? e.b, was: e } : e;
+  const aim = e => !target(e) ? '' : e.m === 'Density' ? `${e.b} reps in ${e.a} min` : e.m === 'Giant Set' ? `${e.b} reps in total` : `${e.a} × ${e.b}`;
+  const tgtKey = t => t ? `${t.a ?? ''}/${t.b ?? ''}` : '';
+  // times: seconds since the timer started (s.at), and seconds since the set before (from the clock)
+  const clock = n => { n = Math.max(0, Math.floor(n)); const h = Math.floor(n / 3600), m = Math.floor(n / 60) % 60, s = String(n % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`; };
+  const gap = (sets, n) => { const a = sets[n - 1], b = sets[n], g = a && a.t && b.t ? Math.round((b.t - a.t) / 1000) : 0; return g >= 15 && g < 3600 ? g : null; };
   const hit = (e, sets) => {               // same rules as the sheet's "This week" cell
     const t = target(e), done = sets.filter(s => s.r > 0);
     if (!t || !done.length) return null;
@@ -223,9 +234,8 @@ const Logic = (() => {
     const cur = prog.weeks[w - 1][d - 1].ex[e - 1];
     if (cur.cut || cur.m === 'No progression') return null;
     for (let p = w - 1; p > 0; p--) {
-      const pe = prog.weeks[p - 1][d - 1].ex[e - 1];
+      const doc = logs[id(p, d, e)], pe = eff(prog.weeks[p - 1][d - 1].ex[e - 1], doc);
       if (key(pe.n) !== key(cur.n)) return null;
-      const doc = logs[id(p, d, e)];
       if (!doc || doc.swap || !doc.sets.length || !top(doc.sets)) continue;
       const ok = hit(pe, doc.sets);
       if (ok === null) return null;
@@ -269,6 +279,15 @@ const Logic = (() => {
     for (let r = 1; r < 13; r++) if (b[r] != null && (h || b[r] > 0)) { const t = b[r] + (h ? bw : 0), kg = (r === 1 ? t : t * (1 + r / 30)) - (h ? bw : 0); if (!m || kg > m.kg + 1e-9) m = { kg, w: b[r], r, added: h }; }
     return m;
   };
+  const trend = (bank, logs, name, bw) => {   // best estimated 1RM of every week in this log
+    const a = alias(bank, name), x = lift(bank, name), h = hung(name) || !!x && hung(x.n), by = {}; if (h && !(bw > 0)) return [];
+    for (const d of Object.values(logs)) if (!d.hidden && a.includes(key(d.swap || d.name))) for (const s of d.sets) if (s.w != null && s.r >= 1 && s.r <= 12 && (h || s.w > 0)) {
+      const t = s.w + (h ? +bw : 0), kg = (s.r === 1 ? t : t * (1 + s.r / 30)) - (h ? +bw : 0); if (!by[d.week] || kg > by[d.week].kg) by[d.week] = { week: d.week, kg, w: s.w, r: s.r, added: h };
+    }
+    return Object.values(by).sort((p, q) => p.week - q.week);
+  };
+  // what a new set has to beat: the heaviest weight for that many reps or more; null = nothing to compare with
+  const toBeat = (bank, logs, name, r) => { const b = exact(bank, logs, name), v = Object.keys(b).filter(q => +q >= r).map(q => b[q]); return r >= 1 && r <= 12 && v.length ? Math.max(...v) : null; };
   const blockOf = w => Math.floor((w - 1) / 4) + 1;
   // Same table as the sheet's "Block N Summary": estimated max per week, block best, total kg. Swapped days are left out, as in the sheet.
   const summary = (prog, logs, b) => {
@@ -301,19 +320,19 @@ const Logic = (() => {
     return p !== null && q !== null && !isNaN(p) && !isNaN(q) && Math.abs(p - q) < 0.005;
   };
   const synced = doc => { let s = []; try { s = JSON.parse(doc.synced || '[]'); } catch (e) {} while (s.length < MAXROWS) s.push(['', '', '', '']); return s; };
-  const dirty = (doc, rir) => { const a = rows(doc), b = synced(doc); return a.some((r, i) => r.some((v, j) => (j < 4 || rir) && !same(v, b[i][j]))); };   // rir: the sheet's script can take RIR
+  const dirty = (doc, rir, tgt) => { if (tgt && tgtKey(doc.tgt) !== (doc.tgtS || '')) return true; const a = rows(doc), b = synced(doc); return a.some((r, i) => r.some((v, j) => (j < 4 || rir) && !same(v, b[i][j]))); };   // rir: the sheet's script can take RIR
   const values = p => {                    // the connector's answer; anything unexpected is an error, never "empty"
     const q = p && p.content && !Array.isArray(p.content) ? p.content : p;
     if (!q || typeof q !== 'object' || !q.range) throw { code: 'odd_answer', message: 'Google Sheets gave an answer I could not read.' };
     return q.values || [];
   };
   // Reads the block, checks the exercise name, writes only changed cells. call(tool, input) -> payload
-  const sync = async (call, doc, name, force) => {
+  const sync = async (call, doc, name, force, e0) => {
     const w = doc.week, d = +doc.day, e = doc.ex, want = rows(doc), base = synced(doc);
-    const ans = await call('get_values', { spreadsheetId: SHEET, range: block(w, d, e) }), live = values(ans), rir = !!ans.rir;
+    const ans = await call('get_values', { spreadsheetId: SHEET, range: block(w, d, e) }), live = values(ans), rir = !!ans.rir, tgt = !!ans.tgt;
     if (!rir) want.forEach((r, i) => { r[4] = cell(base[i][4]); });   // older script: RIR waits in the app
     const there = (live[0] || [])[0] || '';
-    if (key(there) !== key(name)) return { state: 'name', there, rir };
+    if (key(there) !== key(name)) return { state: 'name', there, rir, tgt };
     const now = want.map((_, i) => { const r = live[6 + i] || []; return [r[1], r[2], r[4], r[5], r[3]].map(cell); });
     const clash = []; let lo = -1, hi = -1;
     const out = want.map((r, i) => {
@@ -325,9 +344,16 @@ const Logic = (() => {
       if (line.some(v => v !== null)) { if (lo < 0) lo = i; hi = i; }
       return [line[0], line[1], line[4], line[2], line[3]];
     });
-    if (clash.length) return { state: 'clash', clash, rir };
+    let aimed = null;                      // the two cells the sheet's "add weight" rule reads
+    if (tgt && e0 && tgtKey(doc.tgt) !== (doc.tgtS || '')) {
+      const to = doc.tgt || e0, [pa, pb] = (doc.tgtS || '').split('/'), was = doc.tgtS ? { a: pa, b: pb } : e0, here = live[4] || [];
+      const put = ['a', 'b'].map((k, j) => { const c = cell(here[j + 1]); if (to[k] == null || same(c, to[k])) return null; if (!force && !same(c, was[k])) clash.push({ set: 0, what: j ? 'target reps' : e0.m === 'Density' ? 'target minutes' : 'target sets', sheet: c, app: to[k] }); return to[k]; });
+      if (put.some(z => z !== null)) aimed = put;
+    }
+    if (clash.length) return { state: 'clash', clash, rir, tgt };
+    if (aimed) await call('set_target', { spreadsheetId: SHEET, range: `'Week ${w}'!${col(COL[e - 1] + 1)}${ROW[d - 1] + 4}:${col(COL[e - 1] + 2)}${ROW[d - 1] + 4}`, values: [aimed] });
     if (lo >= 0) await call('update_values', { spreadsheetId: SHEET, range: span(w, d, e, lo, hi), values: out.slice(lo, hi + 1) });
-    return { state: 'ok', synced: JSON.stringify(want), wrote: lo >= 0, rir };
+    return { state: 'ok', synced: JSON.stringify(want), wrote: lo >= 0, rir, tgt, tgtS: tgt ? tgtKey(doc.tgt) : doc.tgtS || '' };
   };
   // ---- calendar
   const ymd = t => { const x = new Date(t); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; };
@@ -338,7 +364,8 @@ const Logic = (() => {
   const startFor = (w, t) => { const x = parse(ymd(t)); x.setDate(x.getDate() - (x.getDay() + 6) % 7 - (w - 1) * 7); return ymd(x); };
   // Thursday and Sunday can be changed: a record may rename its slot (swap), describe it (desc), hide it, or be an added exercise.
   const MAXDRILLS = 20, base = (prog, w, d) => prog.extra[d][Math.floor((w - 1) / 4)];
-  const plan = (prog, w, d, logs) => {
+  const plan = (prog, w, d, logs) => plan0(prog, w, d, logs).map((e, i) => eff(e, logs && logs[id(w, d, i + 1)]));
+  const plan0 = (prog, w, d, logs) => {
     if (d !== 'T' && d !== 'S') return prog.weeks[w - 1][d - 1].ex;
     const b = base(prog, w, d), out = [];
     for (let i = 0; i < MAXDRILLS; i++) {
@@ -375,7 +402,7 @@ const Logic = (() => {
     return { of: ex.length, n: done.length, state: !done.length ? 'none' : done.length < ex.length ? 'half' : 'done', reps: total(sets), kg: volume(sets),
       names: done.map(([e, x]) => x.swap || e.n), date: done.map(([, x]) => x.date).filter(Boolean).sort()[0] || '', old: done.some(([, x]) => x.imported) };
   };
-  return { lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
+  return { eff, aim, clock, gap, trend, toBeat, lift, alias, exact, best, above, fresh, changed, slots, copyPlan, MAXDRILLS, e1rm, max1, hung, blockOf, summary, SHEET, num, kg, col, id, key, total, volume, top, target, hit, count, suggest, history, last, order, block, span, rows, same, dirty, sync, values, ymd, parse, DAYS, today, planned, startFor, plan, status };
 })();
 if (typeof module !== 'undefined') module.exports = Logic;
 </script>
@@ -405,11 +432,11 @@ window.Offline = (() => {
       onSnapshot: n => { const f = () => n(snap(k)); settings.push(f); setTimeout(f, 0); } }),
     collection: c => ({ onSnapshot: n => { const f = ch => n({ docChanges: () => ch, metadata: { fromCache: false } }); logs.push(f); setTimeout(() => { f(Object.keys(cache).filter(k => k.startsWith(c + '/')).map(k => ({ type: 'added', doc: snap(k) }))); pull(); }, 0); } })
   };
-  const mcp = { callTool: async (s, tool, i) => { const j = await post(tool === 'get_values' ? { op: 'get', range: i.range } : { op: 'set', range: i.range, values: i.values }); return { payload: tool === 'get_values' ? { range: i.range, values: j.values, rir: !!j.rir } : j }; } };
+  const mcp = { callTool: async (s, tool, i) => { const j = await post(tool === 'get_values' ? { op: 'get', range: i.range } : { op: tool === 'set_target' ? 'target' : 'set', range: i.range, values: i.values }); return { payload: tool === 'get_values' ? { range: i.range, values: j.values, rir: !!j.rir, tgt: !!j.tgt } : j }; } };
   const decode = s => { const j = JSON.parse(atob(s.replace(/\s+/g, ''))); if (!j.u.startsWith(API) || !j.k) throw 0; return { u: j.u, k: j.k }; };
   function screen() {
     document.querySelector('nav').hidden = true; document.getElementById('head').innerHTML = '<h1>Connect your sheet</h1>';
-    document.getElementById('main').innerHTML = '<p>Open your Google Sheet, choose <b>Gym app</b> in the menu, then <b>Connect code</b>. Copy the code and paste it here. You need signal for this one time.</p><form id="cf"><label for="cc">Connect code</label><textarea id="cc" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%;font-size:16px"></textarea><p class="err" id="ce" role="alert" hidden></p><button class="go">Connect</button></form>';
+    document.getElementById('main').innerHTML = '<p>On your computer, open your Google Sheet, then <b>Extensions</b>, <b>Apps Script</b>. Click <b>app.gs</b>, choose <b>gymAppConnect</b> at the top and press <b>Run</b>. Copy the long line at the bottom and paste it here. You need signal for this one time.</p><form id="cf"><label for="cc">Connect code</label><textarea id="cc" rows="5" autocomplete="off" autocapitalize="off" spellcheck="false" style="width:100%;font-size:16px"></textarea><p class="err" id="ce" role="alert" hidden></p><button class="go">Connect</button></form>';
     document.getElementById('cf').onsubmit = async ev => {
       ev.preventDefault(); const say = t => { const e = document.getElementById('ce'); e.textContent = t; e.hidden = !t; }, b = ev.target.querySelector('button'); let c;
       try { c = decode(document.getElementById('cc').value); } catch (e) { return say('That code is not complete. Copy it again from the sheet.'); }
@@ -442,7 +469,7 @@ const ids = e => L.id(v.week, v.day, e), plan = () => L.plan(P, v.week, v.day, l
 const clone = x => JSON.parse(JSON.stringify(x));
 
 // ---------- saving: phone first, then the log, then the sheet
-const busy = {}; let rirOn = !!store.get('rirok'), sheetBusy = false, retry = 0, retryT = 0;
+const busy = {}; let rirOn = !!store.get('rirok'), tgtOn = !!store.get('tgtok'), sheetBusy = false, retry = 0, retryT = 0;
 const keep = () => store.set('pending', pend);
 function save(doc) { doc.updated = Date.now(); logs[key(doc)] = doc; pend[key(doc)] = clone(doc); keep(); paintAll(); push(key(doc)); }
 const key = x => L.id(x.week, x.day, x.ex);
@@ -456,7 +483,7 @@ async function push(k) {
 function again() { clearTimeout(retryT); retryT = setTimeout(flush, Math.min(60000, 4000 * 2 ** retry++)); }
 function flush() { Object.keys(pend).forEach(push); sendSheet(); }
 const strength = x => x.day !== 'T' && x.day !== 'S';
-const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn) && !asks[key(x)]);
+const waiting = () => Object.values(logs).filter(x => strength(x) && !x.kept && L.dirty(x, rirOn, tgtOn) && !asks[key(x)]);
 const payload = r => { if (r && r.payload !== undefined) return r.payload; const t = r && r.content && r.content[0] && r.content[0].text; try { return JSON.parse(t); } catch (e) { return t; } };
 const call = async (tool, input) => payload(await mcp.callTool('Google Sheets', tool, input, { cache: false }));
 const SAY = { needs_reauth: 'Google Sheets needs a new connect code.', server_not_connected: "Google Sheets isn't connected.", selection_required: 'Google Sheets is not connected.', not_in_manifest: 'Google Sheets is not allowed for this page yet.', approval_required: 'Google Sheets is waiting for your OK.', consent_required: 'Google Sheets is not allowed for this page yet.', blocked_by_policy: 'Google Sheets is not available for this page.', none: "This app can't reach Google Sheets from here." };
@@ -468,9 +495,10 @@ async function sendSheet(force) {
   for (const x of list) {
     const k = key(x), snap = clone(x);
     try {
-      const r = await L.sync(call, snap, P.weeks[x.week - 1][x.day - 1].ex[x.ex - 1].n, force === k);
+      const e0 = P.weeks[x.week - 1][x.day - 1].ex[x.ex - 1], r = await L.sync(call, snap, e0.n, force === k, e0);
+      if (r.tgt !== tgtOn) { tgtOn = r.tgt; store.set('tgtok', tgtOn); }
       if (r.rir !== rirOn) { rirOn = r.rir; store.set('rirok', rirOn); }
-      if (r.state === 'ok') { delete asks[k]; const cur = logs[k]; if (cur) { cur.synced = r.synced; cur.updated = Math.max(Date.now(), cur.updated + 1); pend[k] = clone(cur); keep(); push(k); } }
+      if (r.state === 'ok') { delete asks[k]; const cur = logs[k]; if (cur) { cur.synced = r.synced; if (r.tgtS || cur.tgtS) cur.tgtS = r.tgtS; cur.updated = Math.max(Date.now(), cur.updated + 1); pend[k] = clone(cur); keep(); push(k); } }
       else asks[k] = r;
       sheet = 'ok'; sheetMsg = ''; store.set('sheetok', 1);
     } catch (e) {
@@ -494,7 +522,7 @@ const state = x => {
   if (!strength(x)) return ['ok', 'Saved in the app'];
   if (asks[k]) return ['wait', 'Not in sheet yet'];
   if (x.kept) return ['', 'In app, sheet left as it was'];
-  if (L.dirty(x, rirOn)) return ['wait', 'Waiting for the sheet'];
+  if (L.dirty(x, rirOn, tgtOn)) return ['wait', 'Waiting for the sheet'];
   return x.sets.length ? ['ok', x.sets.length > 12 ? 'In sheet (first 12 sets)' : 'In sheet'] : ['', ''];
 };
 
@@ -521,6 +549,20 @@ function paintNotes() {
 }
 const setText = s => `${s.w == null ? '–' : L.kg(s.w) + ' kg'} × ${s.r ?? '–'}`;
 const line = sets => { const out = []; sets.forEach(s => { const z = out[out.length - 1]; if (z && z.w === s.w) z.r.push(s.r ?? '–'); else out.push({ w: s.w, r: [s.r ?? '–'] }); }); return out.map(z => `${z.w == null ? '–' : L.kg(z.w) + ' kg'} × ${z.r.join(', ')}`).join(' · '); };
+// times: "at 3:23" since the timer was started, "+2:29" since the set before
+const stamps = (sets, n) => { const s = sets[n], g = L.gap(sets, n); return [s.at != null ? 'at ' + L.clock(s.at) : '', g != null ? '+' + L.clock(g) : ''].filter(Boolean); };
+const timesLine = sets => { const a = sets.filter(s => s.at != null).map(s => L.clock(s.at)), g = sets.map((_, n) => L.gap(sets, n)).filter(z => z != null).map(L.clock); return [a.length ? `<b>Sets at</b> ${a.join(', ')}` : '', g.length ? `<b>Between sets</b> ${g.join(', ')}` : ''].filter(Boolean).join('<br>'); };
+const timerOf = k => { const t = store.get('timer'); return t && t.k === k && Date.now() - t.t0 < 108e5 ? t : null; };   // forgotten after 3 hours
+function timeBar(i, e, x) {
+  const t = timerOf(ids(i)), n = x ? x.sets.length : 0, s = n ? x.sets[n - 1] : null, lim = t && e.m === 'Density' && !(x && x.swap) ? e.a * 60 : 0;
+  return `<div class="tm"><div>${t ? `<span class="num" id="tmc" data-t="${t.t0}" data-lim="${lim}"></span>${lim ? `<small>of ${L.clock(lim)}</small>` : ''}` : ''}${s && s.t && Date.now() - s.t < 36e5 ? `<small id="tmr" data-t="${s.t}" data-n="${n}"></small>` : ''}</div><button type="button" class="link" data-act="${t ? 'stop' : 'start'}" data-v="${i}">${t ? 'Stop timer' : 'Start timer'}</button></div>`;
+}
+function tick() {
+  const c = $('tmc'), r = $('tmr'), now = Date.now();
+  if (c) { const s = (now - c.dataset.t) / 1000, lim = +c.dataset.lim; c.textContent = L.clock(s); c.classList.toggle('over', !!lim && s >= lim); }
+  if (r) { const s = (now - r.dataset.t) / 1000; r.textContent = s < 3600 ? `Since set ${r.dataset.n}: ${L.clock(s)}` : ''; }
+}
+setInterval(() => { if (!document.hidden) tick(); }, 1000);
 const where = x => `Week ${x.week}, ${SHORT[x.day]}${x.date ? ' ' + nice(x.date) : ''}`;
 function cardTop(i) {
   const e = plan()[i - 1], x = logs[ids(i)], sets = x ? x.sets : [], name = x && x.swap || e.n, on = v.active === i;
@@ -528,11 +570,11 @@ function cardTop(i) {
   if (drill()) return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(e.n)}</h2><small>${esc(e.c)}</small></div>${x && x.result ? `<div class="count full"><span class="num">${esc(x.result)}</span></div>` : ''}</button>${descOf(e, x) ? `<p class="p">${esc(descOf(e, x))}</p>` : ''}${x && x.note ? `<p class="last">${esc(x.note)}</p>` : ''}`;
   const c = L.count(x && x.swap ? { m: '' } : e, sets), sg = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = on ? L.last(P, logs, v.week, +v.day, i, name) : null;
   return `<button class="top" data-act="open" data-v="${i}" aria-expanded="${on}"><div><h2>${esc(name)}</h2>${x && x.swap ? `<small>Today instead of ${esc(e.n)}</small>` : ''}</div><div class="count ${c.full ? 'full' : ''}"><span class="num">${c.big}</span><small>${c.unit} · ${c.small}</small></div></button>
-  <p class="p">${esc(descOf(e, x))}</p>
+  ${e.was && !x.swap ? `<p class="last"><b>Changed for this day: ${L.aim(e)}</b> (plan ${L.aim(e.was)})</p>` : ''}<p class="p">${esc(descOf(e, x))}</p>
   ${sg && (on || !sets.length) ? `<div class="say ${sg.add ? 'add' : ''}"><span class="num">${sg.add ? 'ADD WEIGHT' : 'KEEP WEIGHT'} → ${L.kg(sg.kg)} kg${e.plus ? ' added' : ''}</span>Week ${sg.week}: ${sg.count.big} ${sg.count.unit}</div>` : ''}
-  ${on ? `<p class="last">${la ? `<b>${where(la)}:</b> ${esc(line(la.sets))}` : 'First time in this log.'}</p>` : ''}
+  ${on ? `<p class="last">${la ? `<b>${where(la)}:</b> ${esc(line(la.sets))}` : 'First time in this log.'}</p>${la && timesLine(la.sets) ? `<p class="last">${timesLine(la.sets)}</p>` : ''}` : ''}
   ${on ? bestLine(name, e, x, la) : ''}
-  ${sets.length ? `<ol class="sets">${sets.map((s, n) => `<li><button data-act="edit" data-v="${i}" data-n="${n}" aria-pressed="${!!(on && v.form && v.form.edit === n)}" aria-label="Set ${n + 1}, change"><span class="n">${n + 1}</span><span class="num">${setText(s)}</span><span class="x">${[s.rpe != null && s.rpe !== '' ? 'RPE ' + esc(s.rpe) : '', rirOf(x, n) != null && rirOf(x, n) !== '' ? 'RIR ' + esc(rirOf(x, n)) : '', esc(s.note), s.t ? new Date(s.t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : ''].filter(Boolean).join(' · ')}</span></button></li>`).join('')}</ol>` : ''}
+  ${sets.length ? `<ol class="sets">${sets.map((s, n) => `<li><button data-act="edit" data-v="${i}" data-n="${n}" aria-pressed="${!!(on && v.form && v.form.edit === n)}" aria-label="Set ${n + 1}, change"><span class="n">${n + 1}</span><span class="num">${setText(s)}</span><span class="x">${[s.rpe != null && s.rpe !== '' ? 'RPE ' + esc(s.rpe) : '', rirOf(x, n) != null && rirOf(x, n) !== '' ? 'RIR ' + esc(rirOf(x, n)) : '', esc(s.note), s.t && s.at == null ? new Date(s.t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '', ...stamps(sets, n)].filter(Boolean).join(' · ')}${s.pr ? ' <span class="pr">New best</span>' : ''}</span></button></li>`).join('')}</ol>` : ''}
   ${x ? ask(x, i) : ''}`;
 }
 const load = n => n === 0 ? 'Bodyweight' : L.kg(n) + ' kg';
@@ -546,7 +588,7 @@ const strengthDay = () => !drill();
 function ask(x, i) {
   const a = asks[key(x)]; if (!a) return '';
   if (a.state === 'name') return `<p class="err">Not written: the sheet has “${esc(a.there || 'nothing')}” in this place. Your sets are safe in the app.</p>`;
-  return `<div class="say"><b>The sheet has other numbers here:</b> ${a.clash.slice(0, 4).map(c => `set ${c.set} ${c.what} ${esc(c.sheet)} (app: ${c.app === '' ? 'empty' : esc(c.app)})`).join('; ')}<div class="row"><button class="link" data-act="force" data-v="${i}">Use the app's</button><button class="link" data-act="leave" data-v="${i}">Leave the sheet</button></div></div>`;
+  return `<div class="say"><b>The sheet has other numbers here:</b> ${a.clash.slice(0, 4).map(c => `${c.set ? `set ${c.set} ` : ''}${c.what} ${esc(c.sheet)} (app: ${c.app === '' ? 'empty' : esc(c.app)})`).join('; ')}<div class="row"><button class="link" data-act="force" data-v="${i}">Use the app's</button><button class="link" data-act="leave" data-v="${i}">Leave the sheet</button></div></div>`;
 }
 const rirOf = (x, n) => { const s = x.sets[n]; return 'rir' in s ? s.rir : x.imported && x.rir ? x.rir[n] : null; };   // old sheet sets keep theirs in x.rir
 function cardForm(i) {
@@ -554,9 +596,14 @@ function cardForm(i) {
   const x = logs[ids(i)], f = v.form, st = x ? state(x) : ['', ''];
   if (drill()) return `<form data-v="${i}"><div class="two"><label for="fr">Result<input class="in" id="fr" autocomplete="off" value="${esc(f.r)}" placeholder="2.95 s, 280 cm, done"></label><label for="fn">Note<input class="in" id="fn" autocomplete="off" value="${esc(f.n)}"></label></div><button class="go">Save</button></form><div class="row">${x && x.result ? `<button type="button" class="link" data-act="cleardrill" data-v="${i}">Delete result</button>` : ''}<button type="button" class="link" data-act="desc" data-v="${i}">${descOf(e, x) ? 'Edit' : 'Add'} description</button><button type="button" class="link" data-act="swap" data-v="${i}">Change exercise</button><button type="button" class="link" data-act="one" data-v="${esc(e.n)}">Every time I did it</button><button type="button" class="link" data-act="remove" data-v="${i}">Remove from this day</button><span id="st${i}" class="${st[0]}">${x && (x.result || pend[key(x)]) ? st[1] : ''}</span></div>${v.swap != null ? picker(i) : ''}${v.desc != null ? describe(i) : ''}`;
   const ed = f.edit != null, step = (id, lab, val, mode, by) => `<label for="${id}">${lab}<div class="step"><button type="button" data-act="step" data-f="${id}" data-by="${-by}" aria-label="Less">−</button><input id="${id}" inputmode="${mode}" autocomplete="off" value="${esc(val)}" enterkeyhint="done"><button type="button" data-act="step" data-f="${id}" data-by="${by}" aria-label="More">+</button></div></label>`;
-  return `<form data-v="${i}"><div class="two">${step('fw', e.plus && !(x && x.swap) ? 'Added kg' : 'Weight, kg', f.w, 'decimal', 2.5)}${step('fr', 'Reps', f.r, 'numeric', 1)}<div class="duo"><label for="fp">RPE<input class="in" id="fp" inputmode="decimal" autocomplete="off" value="${esc(f.p)}"></label><label for="fi">RIR<input class="in" id="fi" inputmode="decimal" autocomplete="off" value="${esc(f.i)}"></label></div><label for="fn">Note<input class="in" id="fn" autocomplete="off" value="${esc(f.n)}"></label></div>
-  <p class="err" id="ferr" hidden></p><button class="go">${ed ? `Save change to set ${f.edit + 1}` : `Save set ${(x ? x.sets.length : 0) + 1}`}</button>${ed ? `<div class="row"><button type="button" class="link" data-act="del" data-v="${i}">Delete set ${f.edit + 1}</button><button type="button" class="link" data-act="cancel" data-v="${i}">Cancel</button></div>` : ''}</form>
-  <div class="row"><button class="link" data-act="swap" data-v="${i}">Swap exercise</button><button class="link" data-act="desc" data-v="${i}">Edit description</button><button class="link" data-act="one" data-v="${esc(x && x.swap || e.n)}">Best lifts and history</button><span class="${st[0]}" id="st${i}">${st[1]}</span></div>${v.swap != null ? picker(i) : ''}${v.desc != null ? describe(i) : ''}`;
+  const z = x && !ed ? x.sets[x.sets.length - 1] : null;
+  return `${timeBar(i, e, x)}<form data-v="${i}"><div class="two">${step('fw', e.plus && !(x && x.swap) ? 'Added kg' : 'Weight, kg', f.w, 'decimal', 2.5)}${step('fr', 'Reps', f.r, 'numeric', 1)}<div class="duo"><label for="fp">RPE<input class="in" id="fp" inputmode="decimal" autocomplete="off" value="${esc(f.p)}"></label><label for="fi">RIR<input class="in" id="fi" inputmode="decimal" autocomplete="off" value="${esc(f.i)}"></label></div><label for="fn">Note<input class="in" id="fn" autocomplete="off" value="${esc(f.n)}"></label></div>
+  <p class="err" id="ferr" hidden></p><button class="go">${ed ? `Save change to set ${f.edit + 1}` : `Save set ${(x ? x.sets.length : 0) + 1}`}</button>${z && z.w != null && z.r ? `<button type="button" class="again" data-act="again" data-v="${i}">Same again: ${setText(z)}</button>` : ''}${ed ? `<div class="row"><button type="button" class="link" data-act="del" data-v="${i}">Delete set ${f.edit + 1}</button><button type="button" class="link" data-act="cancel" data-v="${i}">Cancel</button></div>` : ''}</form>
+  <div class="row"><button class="link" data-act="swap" data-v="${i}">Swap exercise</button><button class="link" data-act="desc" data-v="${i}">Edit description</button>${L.target(e) && !(x && x.swap) ? `<button class="link" data-act="tgt" data-v="${i}">Change sets and reps</button>` : ''}<button class="link" data-act="one" data-v="${esc(x && x.swap || e.n)}">Best lifts and history</button><span class="${st[0]}" id="st${i}">${st[1]}</span></div>${v.swap != null ? picker(i) : ''}${v.desc != null ? describe(i) : ''}${v.tgt != null ? aimBox(i) : ''}`;
+}
+function aimBox(i) {                    // other sets and reps, for this day only
+  const e = plan()[i - 1], f = (id, lab, val) => `<label for="${id}">${lab}<input class="in" id="${id}" inputmode="numeric" autocomplete="off" value="${esc(val)}"></label>`, g = e.m === 'Giant Set';
+  return `<div class="pick"><p style="margin:0 0 8px;font-size:15px">Only for ${SHORT[v.day]}, week ${v.week}. Plan: ${L.aim(e.was || e)}.</p><div class="two">${g ? '' : f('ta', e.m === 'Density' ? 'Minutes' : 'Sets', v.tgt.a)}${f('tb', e.m === 'Sets x Reps' ? 'Reps' : 'Reps in total', v.tgt.b)}</div><p class="err" id="terr" hidden></p><button class="go" data-act="savetgt" data-v="${i}">Save sets and reps</button><div class="row">${e.was ? `<button class="link" data-act="plantgt" data-v="${i}">Back to the plan</button>` : ''}<button class="link" data-act="notgt" data-v="${i}">Cancel</button></div></div>`;
 }
 function describe(i) {
   const x = logs[ids(i)];
@@ -628,10 +675,19 @@ function bestList() {
   return (bank.length ? '' : '<p>Your older lifts are not on this phone yet. Open the app once with signal.</p>') + (out.join('') || '<p>No lift with that name.</p>');
 }
 function paintBest() { $('main').innerHTML = `<div class="list"><label for="q2" style="margin-top:16px">Find a lift<input class="in" id="q2" type="search" autocomplete="off" value="${esc(v.q2)}" placeholder="Bench, box squat…"></label><div id="bl">${bestList()}</div></div>`; }
+function trendBox() {                   // one line: estimated 1RM, week by week. The same numbers are in the list under it.
+  const d = L.trend(bank, logs, v.name, store.get('bw')); if (!d.length) return '';
+  const say = m => `Week ${m.week}: <b>${m.added ? '+' : ''}${one(m.kg)} kg</b>, from ${from(m)}`;
+  if (d.length < 2) return `<div class="tr"><h2>Progress</h2><p>${say(d[0])}. The line starts after your second week.</p></div>`;
+  const lo = Math.min(...d.map(m => m.kg)), hi = Math.max(...d.map(m => m.kg)), st = [1, 2.5, 5, 10, 20, 50].find(s => (hi - lo) / s <= 3) || 100, y0 = Math.floor((lo - .01) / st) * st, y1 = Math.max(Math.ceil((hi + .01) / st) * st, y0 + st);
+  const w0 = d[0].week, w1 = d[d.length - 1].week, X = w => 48 + (w - w0) / (w1 - w0) * 262, Y = k => 128 - (k - y0) / (y1 - y0) * 100, n = v.pt != null && d[v.pt] ? v.pt : d.length - 1, m = d[n], ticks = []; for (let t = y0; t <= y1 + 1e-9; t += st) ticks.push(t);
+  const every = Math.ceil((w1 - w0 + 1) / 8), edge = X(m.week) > 280 ? 'end' : X(m.week) < 75 ? 'start' : 'middle';
+  return `<div class="tr"><h2>Progress</h2><p>Estimated 1RM, kg. Tap a week.</p><svg viewBox="0 0 340 156" role="img" aria-label="Estimated 1RM from ${one(d[0].kg)} kg in week ${w0} to ${one(d[d.length - 1].kg)} kg in week ${w1}">${ticks.map(t => `<path d="M40 ${Y(t)}H326" stroke="var(--line)"/><text x="34" y="${Y(t) + 4}" text-anchor="end">${L.kg(t)}</text>`).join('')}${Array.from({ length: w1 - w0 + 1 }, (_, i) => w0 + i).filter((w, i) => i % every === 0).map(w => `<text x="${X(w)}" y="150" text-anchor="middle">W${w}</text>`).join('')}<path d="M${X(m.week)} 20V128" stroke="var(--soft)"/><polyline points="${d.map(p => `${X(p.week)},${Y(p.kg)}`).join(' ')}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>${d.map((p, i) => `<circle cx="${X(p.week)}" cy="${Y(p.kg)}" r="${i === n ? 6 : 4.5}" fill="${i === n ? 'var(--y)' : 'var(--ink)'}" stroke="${i === n ? 'var(--ink)' : 'var(--bg)'}" stroke-width="2"/>`).join('')}<text class="big" x="${X(m.week)}" y="13" text-anchor="${edge}">${one(m.kg)} kg</text>${d.map((p, i) => { const a = i ? (X(d[i - 1].week) + X(p.week)) / 2 : 20, z = i < d.length - 1 ? (X(p.week) + X(d[i + 1].week)) / 2 : 336; return `<rect data-act="pt" data-n="${i}" x="${a}" y="0" width="${z - a}" height="156" fill="transparent"/>`; }).join('')}</svg><p>${say(m)}</p></div>`;
+}
 function paintOne() {
   const h = L.alias(bank, v.name).flatMap(n => L.history(logs, n)).sort((a, b) => L.order(b) - L.order(a) || a.ex - b.ex), b = L.best(bank, logs, v.name), raw = L.exact(bank, logs, v.name);
   const grid = Object.keys(b).length ? `<div class="reps">${Array.from({ length: 12 }, (_, i) => i + 1).map(r => { const up = L.above(raw, r); return `<div class="${b[r] == null ? 'none' : ''}"><small>${r} ${r === 1 ? 'rep' : 'reps'}</small><span class="num">${b[r] == null ? '–' : b[r] === 0 ? 'BW' : L.kg(b[r]) + ' kg'}</span>${up ? `<small>did ${L.kg(up.kg)} × ${up.r}</small>` : ''}</div>`; }).join('')}</div>` : '';
-  $('main').innerHTML = `<div class="list"><div id="est">${estBox()}</div>${bwBox()}${grid}${grid ? '<h2>In this log</h2>' : ''}${h.length ? h.map(x => `<button class="w" data-act="workout" data-w="${x.week}" data-v="${x.day}"><b>${where(x)}</b><span class="d">${x.sets.length ? `${L.total(x.sets)} reps · ${L.kg(Math.round(L.volume(x.sets)))} kg` : ''}</span><span>${x.sets.length ? x.sets.map((s, n) => esc(setText(s)) + (s.rpe != null && s.rpe !== '' ? `, RPE ${esc(s.rpe)}` : '') + (rirOf(x, n) != null && rirOf(x, n) !== '' ? `, RIR ${esc(rirOf(x, n))}` : '') + (s.note ? ` (${esc(s.note)})` : '')).join('<br>') : esc(x.result) + (x.note ? ` (${esc(x.note)})` : '')}</span></button>`).join('') : '<p>You have no sets for this one yet.</p>'}</div>`;
+  $('main').innerHTML = `<div class="list"><div id="est">${estBox()}</div>${bwBox()}<div id="tr">${trendBox()}</div>${grid}${grid ? '<h2>In this log</h2>' : ''}${h.length ? h.map(x => `<button class="w" data-act="workout" data-w="${x.week}" data-v="${x.day}"><b>${where(x)}</b><span class="d">${x.sets.length ? `${L.total(x.sets)} reps · ${L.kg(Math.round(L.volume(x.sets)))} kg` : ''}</span><span>${x.sets.length ? x.sets.map((s, n) => esc(setText(s)) + (s.rpe != null && s.rpe !== '' ? `, RPE ${esc(s.rpe)}` : '') + (rirOf(x, n) != null && rirOf(x, n) !== '' ? `, RIR ${esc(rirOf(x, n))}` : '') + (stamps(x.sets, n).length ? `, ${stamps(x.sets, n).join(', ')}` : '') + (s.note ? ` (${esc(s.note)})` : '') + (s.pr ? ' <span class="pr">New best</span>' : '')).join('<br>') : esc(x.result) + (x.note ? ` (${esc(x.note)})` : '')}</span></button>`).join('') : '<p>You have no sets for this one yet.</p>'}</div>`;
 }
 function paint() { mark(); paintHead(); paintNotes(); $('t-log').setAttribute('aria-current', v.tab === 'log'); const bt = v.tab === 'best' || v.tab === 'one' && v.from === 'best'; $('t-all').setAttribute('aria-current', v.tab !== 'log' && !bt); $('t-best').setAttribute('aria-current', bt); if (!loaded) return; v.tab === 'log' ? paintDay() : v.tab === 'all' ? paintList() : v.tab === 'block' ? paintBlock() : v.tab === 'best' ? paintBest() : paintOne(); hot(); }
 // ---------- going back: every screen is one step in the phone's history, so a swipe right, the phone's own back swipe and Android's back button all do the same
@@ -649,8 +705,8 @@ function mark() {          // runs before every new screen is drawn: remembers w
 function shut() {          // closes the small box that is open (swap, description, editing a set, add exercise)
   if (!loaded || v.tab !== 'log') return false;
   if (v.add != null) { ACT.noadd(); return true; }
-  if (v.swap == null && v.desc == null && v.form?.edit == null) return false;
-  if (v.form?.edit != null) v.form = blank(v.active); v.swap = v.desc = null; drawForm(v.active); return true;
+  if (v.swap == null && v.desc == null && v.tgt == null && v.form?.edit == null) return false;
+  if (v.form?.edit != null) v.form = blank(v.active); v.swap = v.desc = v.tgt = null; drawForm(v.active); return true;
 }
 addEventListener('popstate', ev => {
   const s = ev.state; lastPop = Date.now(); if (!loaded || !s || !s.k) return;
@@ -694,12 +750,20 @@ const drawForm = i => { if (here && here.k === spot()) here.active = v.active; c
 
 // ---------- actions
 const blank = i => { const x = logs[ids(i)]; if (drill()) return { r: x ? x.result || '' : '', n: x ? x.note || '' : '' }; const s = x && x.sets[x.sets.length - 1], g = x && x.swap ? null : L.suggest(P, logs, v.week, +v.day, i), la = L.last(P, logs, v.week, +v.day, i, x && x.swap || plan()[i - 1].n); const w = s && s.w != null ? s.w : g ? g.kg : la && L.top(la.sets) ? L.top(la.sets) : ''; return { w: String(w), r: '', p: '', i: '', n: '', edit: null }; };
-function activate(i) { v.active = i; v.swap = null; v.desc = null; v.add = null; v.form = i ? blank(i) : null; }
+function activate(i) { v.active = i; v.swap = null; v.desc = v.tgt = null; v.add = null; v.form = i ? blank(i) : null; }
 function first() { const ex = plan(), i = ex.findIndex((e, n) => { const x = logs[ids(n + 1)]; return !e.cut && !(x && (x.result || x.sets.length && (() => { const t = L.target(e); return x.swap || !t || L.count(e, x.sets).full; })())); }); return i + 1; }
 function goDay(w, d, act) { v.week = w; v.day = d; v.tab = 'log'; activate(act ? first() : 0); paint(); scrollTo(0, 0); if (act && v.active > 1) $('c' + v.active).scrollIntoView({ block: 'start' }); }
 const docFor = i => clone(logs[ids(i)] || { week: v.week, day: v.day, ex: i, name: plan()[i - 1].base || plan()[i - 1].n, swap: '', date: '', sets: [], synced: '', updated: 0 });
 const stamp = x => { if (!x.date && !x.imported) x.date = L.ymd(Date.now()); };
 const fail = t => { const e = $('ferr'); e.textContent = t; e.hidden = false; };
+// heavier than every set of that many reps or more (old sheets and this log)? gives the old best, or null
+const beaten = (x, s, n) => { if (!bank.length || s.w == null) return null; const rest = { ...logs, [key(x)]: { ...x, sets: x.sets.filter((_, j) => j !== n) } }, b = L.toBeat(bank, rest, x.swap || x.name, s.r); return b !== null && s.w > b ? b : null; };
+function putSet(i, x, s, n) {           // n: the set being changed, none for a new one. Returns the old best when this beats it.
+  const k = key(x), t = timerOf(k), at = n != null ? x.sets[n].at : t ? Math.round((Date.now() - t.t0) / 1000) : null, b = beaten(x, s, n ?? -1);
+  if (at != null) s.at = at; if (b !== null) s.pr = true;
+  if (n != null) x.sets[n] = s; else { if (x.imported && !x.sets.length) x.imported = false; x.sets.push(s); if (x.sets.length === 1) x.date = ''; stamp(x); }
+  x.kept = false; delete asks[k]; save(x); return b === null ? '' : `New best × ${s.r}: ${L.kg(s.w)} kg (before: ${b ? L.kg(b) + ' kg' : 'bodyweight'})`;
+}
 document.addEventListener('submit', ev => {
   ev.preventDefault(); const i = +ev.target.dataset.v, x = docFor(i);
   if (drill()) { if (!x.result && !x.imported) x.date = ''; x.result = v.form.r.trim() || 'done'; x.note = v.form.n.trim(); stamp(x); v.form = { r: x.result, n: x.note }; save(x); drawForm(i); document.activeElement.blur(); return toast('Saved'); }
@@ -709,23 +773,25 @@ document.addEventListener('submit', ev => {
   if (f.p.trim() && !(old && String(old.rpe) === f.p.trim()) && (isNaN(p) || p < 1 || p > 10)) return fail('RPE goes from 1 to 10.');
   if (f.i.trim() && !(old && String(rirOf(x, f.edit)) === f.i.trim()) && (isNaN(q) || q < 0 || q > 10)) return fail('RIR goes from 0 to 10.');
   const s = { w, r, rpe: p === null ? null : isNaN(p) ? f.p.trim() : p, rir: q === null ? null : isNaN(q) ? f.i.trim() : q, note: f.n.trim(), t: old ? old.t : Date.now() };
-  if (old) x.sets[f.edit] = s; else { if (x.imported && !x.sets.length) x.imported = false; x.sets.push(s); if (x.sets.length === 1) x.date = ''; stamp(x); }
-  x.kept = false; delete asks[key(x)]; save(x); v.form = blank(i); drawForm(i); document.activeElement.blur(); if (sheet === 'new') connect();
+  const pr = putSet(i, x, s, old ? f.edit : null); if (pr && !(old && old.pr && old.w === s.w && old.r === s.r)) toast(pr);
+  v.form = blank(i); drawForm(i); document.activeElement.blur(); if (sheet === 'new') connect();
 });
 document.addEventListener('input', ev => {
   const m = { fw: 'w', fr: 'r', fp: 'p', fi: 'i', fn: 'n' }[ev.target.id];
   if (m && v.form) { v.form[m] = ev.target.value; const e = $('ferr'); if (e) e.hidden = true; }
   if (ev.target.id === 'q') { v.q = ev.target.value; $('ql').innerHTML = allList(); }
-  if (ev.target.id === 'bw') { const n = L.num(ev.target.value); store.set('bw', n > 0 ? n : null); $('est').innerHTML = estBox(); }
+  if (ev.target.id === 'bw') { const n = L.num(ev.target.value); store.set('bw', n > 0 ? n : null); $('est').innerHTML = estBox(); $('tr').innerHTML = trendBox(); }
   if (ev.target.id === 'q2') { v.q2 = ev.target.value; $('bl').innerHTML = bestList(); }
+  if (v.tgt && (ev.target.id === 'ta' || ev.target.id === 'tb')) { v.tgt[ev.target.id[1]] = ev.target.value; $('terr').hidden = true; }
   if (ev.target.id === 'ds') v.desc = ev.target.value;
   if (ev.target.id === 'sw') { const a = v.add != null; v[a ? 'add' : 'swap'] = ev.target.value; $('swl').innerHTML = options(a ? 0 : v.active); }
   hot();
 });
 const setSwap = (i, n) => { const x = docFor(i); x.swap = L.key(n) === L.key(x.name) ? '' : n; x.kept = false; delete asks[key(x)]; v.swap = null; save(x); v.form = blank(i); drawForm(i); };
-const setDesc = (i, t) => { const x = docFor(i), p = plan()[i - 1].p || ''; x.desc = t === p.trim() ? '' : t; v.desc = null; save(x); drawForm(i); toast(x.desc ? 'Description saved' : p ? 'Program text is back' : 'Description removed'); };
+const setTgt = (i, t) => { const x = docFor(i); x.tgt = t; x.kept = false; delete asks[key(x)]; v.tgt = null; save(x); drawForm(i); toast(t ? `This day: ${L.aim(plan()[i - 1])}` : 'The plan is back'); };
+const setDesc = (i, t) => { const x = docFor(i), p = plan()[i - 1].p || ''; x.desc = t === p.trim() ? '' : t; v.desc = v.tgt = null; save(x); drawForm(i); toast(x.desc ? 'Description saved' : p ? 'Program text is back' : 'Description removed'); };
 // Thursday and Sunday: change, add, remove, copy. Every one of them can be undone.
-const undoFor = docs => { const old = docs.map(x => logs[key(x)] ? clone(logs[key(x)]) : { ...L.fresh(P, x.week, x.day, x.ex), ...(x.added ? { added: true, hidden: true, name: x.name } : {}) }); return () => { v.add = v.swap = v.desc = null; activate(0); saveMany(old); }; };
+const undoFor = docs => { const old = docs.map(x => logs[key(x)] ? clone(logs[key(x)]) : { ...L.fresh(P, x.week, x.day, x.ex), ...(x.added ? { added: true, hidden: true, name: x.name } : {}) }); return () => { v.add = v.swap = v.desc = v.tgt = null; activate(0); saveMany(old); }; };
 const change = (docs, text, then) => { const back = undoFor(docs); then && then(); saveMany(docs); toast(text, back, 'Undo'); };
 const ACT = {
   add: () => { activate(0); v.add = ''; paint(); $('sw').scrollIntoView({ block: 'center' }); }, noadd: () => { v.add = null; paint(); },
@@ -740,17 +806,28 @@ const ACT = {
   up: b => trail[at - 1]?.tab === b.v ? history.back() : ACT.tab(b),
   thisweek: async () => { const s = L.startFor(v.week, Date.now()); try { await db.doc('settings/app').set({ start: s }); start = s; toast(`Week ${v.week} is now your current week`); } catch (e) { toast("Couldn't save that. Try again."); } paint(); },
   open: b => { const i = +b.v, was = v.active; activate(was === i ? 0 : i); if (was) drawForm(was); drawForm(i); },
-  edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n], q = rirOf(logs[ids(i)], +b.n); v.active = i; v.swap = null; v.desc = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', i: q ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); if (was && was !== i) drawForm(was); drawForm(i); },
+  edit: b => { const i = +b.v, was = v.active, s = logs[ids(i)].sets[+b.n], q = rirOf(logs[ids(i)], +b.n); v.active = i; v.swap = null; v.desc = v.tgt = null; v.form = { w: s.w ?? '', r: s.r ?? '', p: s.rpe ?? '', i: q ?? '', n: s.note || '', edit: +b.n }; for (const k in v.form) if (k !== 'edit') v.form[k] = String(v.form[k]); if (was && was !== i) drawForm(was); drawForm(i); },
+  again: b => { const i = +b.v, x = docFor(i), before = clone(x), z = x.sets[x.sets.length - 1]; if (!z || Date.now() - z.t < 1500) return;   // a double tap saves once
+    const pr = putSet(i, x, { w: z.w, r: z.r, rpe: null, rir: null, note: '', t: Date.now() }); drawForm(i); if (sheet === 'new') connect();
+    toast(pr || `Set ${x.sets.length} saved: ${setText(z)}`, () => { before.synced = logs[key(before)].synced; save(before); if (v.active === i && ids(i) === key(before)) drawForm(i); }, 'Undo'); },
+  start: b => { store.set('timer', { k: ids(+b.v), t0: Date.now() }); drawForm(+b.v); },
+  stop: b => { const i = +b.v, t = store.get('timer'), k = ids(i); store.set('timer', null); drawForm(i); toast('Timer stopped', () => { store.set('timer', t); if (v.active === i && ids(i) === k) drawForm(i); }, 'Undo'); },
+  pt: b => { v.pt = +b.n; $('tr').innerHTML = trendBox(); },
+  tgt: b => { const i = +b.v, e = plan()[i - 1], open = v.tgt != null; v.swap = null; v.desc = null; v.tgt = open ? null : { a: String(e.a ?? ''), b: String(e.b ?? '') }; drawForm(i); }, notgt: b => { v.tgt = null; drawForm(+b.v); },
+  savetgt: b => { const i = +b.v, e = plan()[i - 1], p = e.was || e, g = e.m === 'Giant Set', a = g ? null : L.num(v.tgt.a), r = L.num(v.tgt.b), bad = (n, top) => n === null || isNaN(n) || n % 1 || n < 1 || n > top, no = t => { $('terr').textContent = t; $('terr').hidden = false; };
+    if (!g && bad(a, e.m === 'Density' ? 90 : 12)) return no(e.m === 'Density' ? 'Minutes go from 1 to 90.' : 'Sets go from 1 to 12.'); if (bad(r, 200)) return no('Type the reps as a whole number.');
+    setTgt(i, (g || a === p.a) && r === p.b ? null : { a, b: r }); },
+  plantgt: b => setTgt(+b.v, null),
   cancel: b => { v.form = blank(+b.v); drawForm(+b.v); },
   del: b => { const i = +b.v, x = docFor(i), before = clone(x); x.sets.splice(v.form.edit, 1); if (x.rir) x.rir.splice(v.form.edit, 1); if (!x.sets.length) x.date = ''; x.kept = false; save(x); v.form = blank(i); drawForm(i); toast('Set deleted', () => { before.synced = logs[key(before)].synced; save(before); if (v.active === i && ids(i) === key(before)) { v.form = blank(i); drawForm(i); } }, 'Undo'); },
   step: b => { const f = $(b.f), m = b.f === 'fw' ? 'w' : 'r', e = plan()[v.active - 1], n = L.num(f.value), t = L.target(e), s = (logs[ids(v.active)] || { sets: [] }).sets, z = s[s.length - 1]; let y = n === null || isNaN(n) ? (m === 'r' ? (z ? z.r : t && t.reps || 5) : 20) : n + +b.by; y = Math.max(m === 'r' ? 1 : 0, y); f.value = v.form[m] = String(Math.round(y * 100) / 100); hot(); },
-  swap: b => { v.swap = v.swap == null ? '' : null; v.desc = null; drawForm(+b.v); }, noswap: b => { v.swap = null; drawForm(+b.v); },
+  swap: b => { v.swap = v.swap == null ? '' : null; v.desc = v.tgt = null; drawForm(+b.v); }, noswap: b => { v.swap = null; drawForm(+b.v); },
   pick: b => { if (!drill()) return setSwap(+b.v, b.n); const x = docFor(+b.v); if (x.added) { x.name = b.n; x.swap = ''; } else x.swap = L.key(b.n) === L.key(x.name) ? '' : b.n; x.desc = b.d || ''; change([x], `Changed to ${b.n}`, () => { v.swap = null; }); },
   unswap: b => { if (!drill()) return setSwap(+b.v, plan()[b.v - 1].n); const x = docFor(+b.v); x.swap = x.desc = ''; change([x], `${x.name} is back`, () => { v.swap = null; }); },
-  desc: b => { const i = +b.v; v.desc = v.desc == null ? descOf(plan()[i - 1], logs[ids(i)]) : null; v.swap = null; drawForm(i); }, nodesc: b => { v.desc = null; drawForm(+b.v); },
+  desc: b => { const i = +b.v; v.desc = v.desc == null ? descOf(plan()[i - 1], logs[ids(i)]) : null; v.swap = null; drawForm(i); }, nodesc: b => { v.desc = v.tgt = null; drawForm(+b.v); },
   savedesc: b => setDesc(+b.v, v.desc.trim()), resetdesc: b => setDesc(+b.v, ''),
   block: b => { v.tab = 'block'; v.block = +b.v; paint(); scrollTo(0, 0); },
-  one: b => { v.from = v.tab === 'best' || v.tab === 'log' ? v.tab : 'all'; v.tab = 'one'; v.name = b.v; paint(); scrollTo(0, 0); },
+  one: b => { v.from = v.tab === 'best' || v.tab === 'log' ? v.tab : 'all'; v.tab = 'one'; v.name = b.v; v.pt = null; paint(); scrollTo(0, 0); },
   workout: b => { v.back = 1; goDay(+b.w, b.v, false); },
   cleardrill: b => { const x = docFor(+b.v); x.result = ''; x.note = ''; x.date = ''; save(x); v.form = blank(+b.v); drawForm(+b.v); },
   force: b => { const k = ids(+b.v); delete asks[k]; sendSheet(k); }, leave: b => { const x = docFor(+b.v); delete asks[key(x)]; x.kept = true; save(x); },
@@ -759,7 +836,7 @@ const ACT = {
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-act]'); if (b && ACT[b.dataset.act]) ACT[b.dataset.act](b.dataset); });
 addEventListener('online', () => { retry = 0; flush(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) return; flush(); const t = L.ymd(Date.now()); if (t !== opened) { opened = t; if (loaded && v.tab === 'log' && !(v.form && (v.form.r || v.form.n))) ACT.today(); } });
-const hot = () => window.claude?.hot?.snapshot?.(() => ({ v }));
+const hot = () => tick() || window.claude?.hot?.snapshot?.(() => ({ v }));
 
 // ---------- start
 async function boot(d) {
